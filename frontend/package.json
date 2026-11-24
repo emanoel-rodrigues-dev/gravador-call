@@ -1,0 +1,16 @@
+{
+  "name": "gravador-call-frontend",
+  "private": true,
+  "scripts": {
+    "build": "esbuild src/App.jsx --bundle --minify --loader:.jsx=jsx --outfile=dist/app.js"
+  },
+  "dependencies": {
+    "@chakra-ui/react": "3.38.0",
+    "@emotion/react": "11.14.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

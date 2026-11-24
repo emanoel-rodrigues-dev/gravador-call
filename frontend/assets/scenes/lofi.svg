@@ -1,0 +1,77 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="nightSky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#0b1024"/>
+      <stop offset="60%" stop-color="#1d1a38"/>
+      <stop offset="100%" stop-color="#31223d"/>
+    </linearGradient>
+    <radialGradient id="lampGlow" cx="88%" cy="62%" r="36%">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#f59e0b" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#0b1024" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="cityWarm" cx="50%" cy="85%" r="55%">
+      <stop offset="0%" stop-color="#fb923c" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#c084fc" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0b1024" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="windowFrame"><rect x="170" y="42" width="940" height="392" rx="10"/></clipPath>
+  </defs>
+
+  <!-- Cozy Wood Room Wall -->
+  <rect width="1280" height="540" fill="#0d0c14"/>
+
+  <!-- Big Night Window -->
+  <rect x="170" y="42" width="940" height="392" rx="10" fill="url(#nightSky)"/>
+  <g clip-path="url(#windowFrame)">
+    <rect x="170" y="42" width="940" height="392" fill="url(#cityWarm)"/>
+
+    <!-- Distant City Skyline Silhouettes -->
+    <g fill="#121226" opacity="0.92">
+      <rect x="190" y="250" width="76" height="190"/><rect x="278" y="210" width="64" height="230"/>
+      <rect x="352" y="275" width="92" height="165"/><rect x="460" y="192" width="74" height="248"/>
+      <rect x="550" y="242" width="88" height="198"/><rect x="654" y="176" width="70" height="264"/>
+      <rect x="740" y="232" width="96" height="208"/><rect x="854" y="198" width="78" height="242"/>
+      <rect x="948" y="248" width="82" height="192"/><rect x="1042" y="218" width="74" height="222"/>
+    </g>
+
+    <!-- Warm City Bokeh Lights -->
+    <g opacity="0.7">
+      <circle cx="298" cy="242" r="5" fill="#fde68a" opacity="0.65"/>
+      <circle cx="318" cy="278" r="3" fill="#fb923c" opacity="0.7"/>
+      <circle cx="486" cy="236" r="4" fill="#fde68a" opacity="0.6"/>
+      <circle cx="508" cy="268" r="6" fill="#38bdf8" opacity="0.45"/>
+      <circle cx="678" cy="224" r="5" fill="#fde68a" opacity="0.75"/>
+      <circle cx="696" cy="260" r="4" fill="#fb7185" opacity="0.55"/>
+      <circle cx="776" cy="274" r="6" fill="#fbbf24" opacity="0.55"/>
+      <circle cx="882" cy="240" r="5" fill="#a5ff5b" opacity="0.45"/>
+      <circle cx="972" cy="290" r="5" fill="#fde68a" opacity="0.65"/>
+      <circle cx="592" cy="312" r="14" fill="#fbbf24" opacity="0.16"/>
+      <circle cx="424" cy="336" r="18" fill="#c084fc" opacity="0.14"/>
+      <circle cx="818" cy="322" r="16" fill="#38bdf8" opacity="0.14"/>
+    </g>
+
+    <!-- Soft Rain Streaks on Glass -->
+    <g stroke="#cbd5e1" stroke-width="1.2" stroke-opacity="0.2" stroke-linecap="round">
+      <line x1="240" y1="68" x2="226" y2="128"/><line x1="312" y1="112" x2="296" y2="180"/>
+      <line x1="418" y1="60" x2="404" y2="124"/><line x1="530" y1="88" x2="516" y2="152"/>
+      <line x1="615" y1="54" x2="598" y2="132"/><line x1="724" y1="96" x2="708" y2="168"/>
+      <line x1="836" y1="64" x2="820" y2="136"/><line x1="942" y1="104" x2="928" y2="164"/>
+      <line x1="1038" y1="74" x2="1024" y2="138"/><line x1="478" y1="210" x2="466" y2="262"/>
+      <line x1="780" y1="192" x2="768" y2="246"/><line x1="358" y1="248" x2="346" y2="298"/>
+    </g>
+
+    <!-- Window Panes -->
+    <g stroke="#1b1929" stroke-width="8" fill="none">
+      <line x1="483" y1="42" x2="483" y2="434"/><line x1="797" y1="42" x2="797" y2="434"/>
+      <line x1="170" y1="238" x2="1110" y2="238"/>
+    </g>
+  </g>
+  <rect x="170" y="42" width="940" height="392" rx="10" fill="none" stroke="#262134" stroke-width="8"/>
+
+  <!-- Warm Desk Lamp Glow & Dark Wood Sill -->
+  <rect width="1280" height="540" fill="url(#lampGlow)"/>
+  <rect x="0" y="434" width="1280" height="106" fill="#0b0910" opacity="0.9"/>
+  <line x1="0" y1="434" x2="1280" y2="434" stroke="#fbbf24" stroke-opacity="0.24" stroke-width="2"/>
+  <rect width="1280" height="540" fill="#06080f" opacity="0.32"/>
+</svg>

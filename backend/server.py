@@ -1,0 +1,1108 @@
+#!/usr/bin/env python3
+"""
+Backend Local (FastAPI + WebSocket + Apple MLX Whisper) — Gravador Call
+Zero tokens para transcrever, 100% local, pronto para Open Source (BYOK opcional).
+"""
+import asyncio
+import json
+import os
+import signal
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Optional
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel
+
+os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH", "")
+
+from transcriber import DEFAULT_MODEL, compute_speaker_stats, fmt_time, transcribe_session, write_session_exports
+from diarizer import clear_voicebank_cache, export_voice_sample_from_session
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+GRAVACOES_DIR = ROOT_DIR / "gravacoes"
+VOZES_DIR = ROOT_DIR / "vozes"
+AVATARS_DIR = VOZES_DIR / "avatars"
+BACKGROUNDS_DIR = VOZES_DIR / "backgrounds"
+FRONTEND_DIR = ROOT_DIR / "frontend"
+SCENES_DIR = FRONTEND_DIR / "assets" / "scenes"
+BACKEND_DIR = ROOT_DIR / "backend"
+GRAVADOR_BIN = ROOT_DIR / "gravador-call"
+SETTINGS_FILE = BACKEND_DIR / "settings.json"
+CONTACTS_FILE = VOZES_DIR / "contacts.json"
+ENV_FILE = ROOT_DIR / ".env"
+
+GRAVACOES_DIR.mkdir(parents=True, exist_ok=True)
+AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="Gravador Call — Studio Local (0 Tokens)")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Estado global em memória de gravação + job de transcrição
+STATE = {
+    "transcribing": False,
+    "transcribe_session": None,
+    "progress": 0,
+    "progress_msg": "",
+    "last_error": None,
+    "last_completed_session": None,
+    "active_participant": "Grupo (Auto-Detectar)",
+    "active_participant_id": "equipe",
+    "active_participant_ids": [],
+    "active_multi_speaker": True,
+    "active_mode": "reuniao",
+    "active_language": "pt",
+}
+STATE_LOCK = threading.Lock()
+
+AVAILABLE_MODELS = [
+    {
+        "id": "mlx-community/whisper-large-v3-turbo-q4",
+        "name": "Whisper Large-v3 Turbo 4-bit (Padrão Ultra-Leve)",
+        "tag": "⭐ Recomendado • 442 MB • 0 Tokens",
+        "desc": "Equilíbrio ideal no Apple Silicon: 100% local e privado, roda em modo silencioso (E-cores + teto Metal 256 MB) e devolve 100% da RAM ao terminar.",
+    },
+    {
+        "id": "groq/whisper-large-v3-turbo",
+        "name": "☁️ Groq Whisper Large-v3 Turbo (BYOK • 0% GPU)",
+        "tag": "Nuvem Opcional • ~3s • 0% CPU do Mac",
+        "desc": "Usa sua própria GROQ_API_KEY (plano gratuito disponível). Transcreve sem encostar na GPU/RAM do Mac e ainda faz diarização de vozes localmente.",
+    },
+    {
+        "id": "mlx-community/whisper-large-v3-turbo",
+        "name": "Whisper Large-v3 Turbo FP16 (Local)",
+        "tag": "Alta Fidelidade • 1.5 GB",
+        "desc": "Precisão completa em 16-bit (~72x tempo real, pico ~1.78 GB durante a transcrição). Roda isolado e devolve 100% da RAM ao finalizar.",
+    },
+    {
+        "id": "mlx-community/whisper-large-v3-mlx",
+        "name": "Whisper Large-v3 Completo (MLX Local)",
+        "tag": "Precisão Máxima • ~3 GB",
+        "desc": "32 camadas no decoder. Ótimo só para áudios extremamente difíceis (~2,5x mais lento).",
+    },
+]
+
+
+def bg_worker_cmd(args: list[str]) -> list[str]:
+    """Executa tarefas pesadas nos E-cores (Background QoS) para nunca travar Google Meet/Chrome."""
+    if os.path.exists("/usr/sbin/taskpolicy"):
+        return ["/usr/sbin/taskpolicy", "-b", "nice", "-n", "15", *args]
+    return ["nice", "-n", "15", *args]
+
+
+def load_settings() -> dict:
+    defaults = {
+        "model": DEFAULT_MODEL,
+        "mode": "reuniao",
+        "language": "pt",
+        "auto_transcribe": True,
+        "user_name": "Você",
+        "stage_scene": "magia",
+    }
+    if SETTINGS_FILE.exists():
+        try:
+            saved = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+            defaults.update(saved)
+        except Exception:
+            pass
+    return defaults
+
+
+def save_settings(data: dict):
+    SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def read_env_keys() -> dict:
+    keys = {"GEMINI_API_KEY": "", "OPENAI_API_KEY": "", "GROQ_API_KEY": ""}
+    if ENV_FILE.exists():
+        for line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if "=" in line and not line.startswith("#"):
+                k, v = line.split("=", 1)
+                k = k.strip()
+                if k in keys:
+                    keys[k] = v.strip().strip('"').strip("'")
+    return keys
+
+
+def write_env_keys(updates: dict):
+    current = read_env_keys()
+    for k, v in updates.items():
+        if k in current and v is not None:
+            current[k] = v.strip()
+    lines = [f"{k}={v}" for k, v in current.items() if v]
+    ENV_FILE.write_text("\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+
+
+def bootstrap_contacts() -> list[dict]:
+    """Garante vozes/contacts.json inicializado com perfil padrão genérico em instalações novas."""
+    VOZES_DIR.mkdir(parents=True, exist_ok=True)
+    if CONTACTS_FILE.exists():
+        try:
+            return json.loads(CONTACTS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    defaults = [
+        {"id": "me", "name": "Você", "role": "Seu Microfone Local", "initials": "VC", "color": "#a5ff5b", "is_self": True, "voice_sample": None},
+        {"id": "equipe", "name": "Participante / Equipe", "role": "Call Geral", "initials": "EQ", "color": "#94a3b8", "is_self": False, "voice_sample": None},
+    ]
+    CONTACTS_FILE.write_text(json.dumps(defaults, ensure_ascii=False, indent=2), encoding="utf-8")
+    return defaults
+
+
+def get_self_contact(contacts: list[dict]) -> dict:
+    return next((c for c in contacts if c.get("is_self")), {"id": "me", "name": "Você"})
+
+
+def enrich_contact(c: dict) -> dict:
+    cid = c["id"]
+    cdir = AVATARS_DIR / cid
+    avatar = {}
+    if cdir.exists():
+        for k in ["idle", "blink", "mid", "ooh", "wide"]:
+            for ext in (".jpg", ".png", ".webp"):
+                f = cdir / f"{k}{ext}"
+                if f.exists():
+                    avatar[k] = f"/api/avatars/{cid}/{k}{ext}?t={int(f.stat().st_mtime)}"
+                    break
+    sample_name = c.get("voice_sample")
+    sample_path = (VOZES_DIR / sample_name) if sample_name else None
+    has_voice = bool(sample_path and sample_path.exists())
+    voice_url = (
+        f"/api/voices/{sample_name}?t={int(sample_path.stat().st_mtime)}"
+        if has_voice
+        else None
+    )
+    return {**c, "avatar": avatar, "has_voice_sample": has_voice, "voice_url": voice_url}
+
+
+def get_recording_status() -> dict:
+    pid_file = GRAVACOES_DIR / ".pid"
+    started_file = GRAVACOES_DIR / ".started_at"
+    live_file = GRAVACOES_DIR / ".live_levels.json"
+
+    recording = False
+    pid = None
+    elapsed = 0.0
+    mic = 0.0
+    sys_lvl = 0.0
+    session_name = None
+
+    if pid_file.exists():
+        try:
+            pid = int(pid_file.read_text().strip())
+            os.kill(pid, 0)
+            recording = True
+        except Exception:
+            recording = False
+            pid = None
+
+    if recording:
+        if started_file.exists():
+            try:
+                elapsed = max(0.0, time.time() - float(started_file.read_text().strip()))
+            except Exception:
+                pass
+        if live_file.exists():
+            try:
+                lv = json.loads(live_file.read_text(encoding="utf-8"))
+                if lv.get("recording"):
+                    mic = float(lv.get("mic", 0.0))
+                    sys_lvl = float(lv.get("sys", 0.0))
+                    session_name = lv.get("session")
+                    if lv.get("elapsed"):
+                        elapsed = float(lv["elapsed"])
+            except Exception:
+                pass
+
+    with STATE_LOCK:
+        snap = dict(STATE)
+
+    return {
+        "recording": recording,
+        "pid": pid,
+        "elapsed": round(elapsed, 1),
+        "elapsed_fmt": fmt_time(elapsed),
+        "mic": round(mic, 3),
+        "sys": round(sys_lvl, 3),
+        "recording_session": session_name,
+        **snap,
+    }
+
+
+def start_transcription_thread(
+    session_name: str,
+    mode: str,
+    language: str,
+    participant_name: str = "Participante",
+    participant_id: str = "participante",
+    multi_speaker: bool = True,
+    selected_contact_ids: Optional[list[str]] = None,
+    model_repo: Optional[str] = None,
+):
+    sdir = GRAVACOES_DIR / session_name
+    if not sdir.exists():
+        raise FileNotFoundError(f"Sessão não encontrada: {session_name}")
+
+    settings = load_settings()
+    chosen_model = model_repo or settings["model"]
+    contacts = bootstrap_contacts()
+    self_contact = get_self_contact(contacts)
+    user_name = settings.get("user_name") or self_contact.get("name") or "Você"
+    self_speaker_id = self_contact.get("id", "me")
+
+    with STATE_LOCK:
+        if STATE["transcribing"]:
+            raise RuntimeError("Já existe uma transcrição local em andamento.")
+        STATE["transcribing"] = True
+        STATE["transcribe_session"] = session_name
+        STATE["progress"] = 2
+        STATE["progress_msg"] = "Iniciando motor MLX Whisper no Apple Silicon..."
+        STATE["last_error"] = None
+
+    def worker():
+        """
+        Executa a transcrição em um SUBPROCESSO ISOLADO para que 100% da memória Metal/GPU
+        e do Python seja devolvida imediatamente ao macOS assim que a transcrição termina!
+        """
+        try:
+            cmd = bg_worker_cmd([
+                sys.executable,
+                str(BACKEND_DIR / "transcriber.py"),
+                str(sdir),
+                "--model", chosen_model,
+                "--mode", mode,
+                "--lang", language or "auto",
+                "--participante", participant_name,
+                "--participant-id", participant_id,
+                "--user-name", user_name,
+                "--self-speaker-id", self_speaker_id,
+                "--vozes-dir", str(VOZES_DIR),
+                "--contacts-file", str(CONTACTS_FILE),
+                "--json-progress",
+            ])
+            if multi_speaker:
+                cmd.append("--multi-speaker")
+            if selected_contact_ids:
+                cmd += ["--selected-ids", json.dumps(selected_contact_ids)]
+
+            worker_env = dict(os.environ)
+            env_keys = read_env_keys()
+            if env_keys.get("GROQ_API_KEY"):
+                worker_env["GROQ_API_KEY"] = env_keys["GROQ_API_KEY"]
+
+            proc = subprocess.Popen(
+                cmd,
+                env=worker_env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+            assert proc.stdout is not None
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if line.startswith("@@PROGRESS@@"):
+                    try:
+                        ev = json.loads(line[len("@@PROGRESS@@"):])
+                        with STATE_LOCK:
+                            STATE["progress"] = int(ev.get("pct", STATE["progress"]))
+                            STATE["progress_msg"] = str(ev.get("msg", ""))
+                    except Exception:
+                        pass
+
+            stderr_out = proc.stderr.read() if proc.stderr else ""
+            rc = proc.wait()
+            if rc != 0:
+                err_tail = (stderr_out.strip().splitlines() or ["Erro no motor de transcrição"])[-1]
+                raise RuntimeError(err_tail)
+
+            with STATE_LOCK:
+                STATE["transcribing"] = False
+                STATE["progress"] = 100
+                STATE["progress_msg"] = "Transcrição concluída com 0 tokens (RAM 100% liberada)!"
+                STATE["last_completed_session"] = session_name
+        except Exception as exc:
+            with STATE_LOCK:
+                STATE["transcribing"] = False
+                STATE["progress"] = 0
+                STATE["progress_msg"] = ""
+                STATE["last_error"] = str(exc)
+
+    t = threading.Thread(target=worker, daemon=True)
+    t.start()
+
+
+# --- Pydantic Models ---
+class RecordStartReq(BaseModel):
+    mode: str = "reuniao"
+    language: str = "pt"
+    multi_speaker: bool = True
+    participant_ids: list[str] = []
+    participant_id: str = "equipe"
+    participant_name: str = "Grupo (Auto-Detectar)"
+    custom_name: Optional[str] = None
+
+
+class RecordStopReq(BaseModel):
+    auto_transcribe: bool = True
+
+
+class TranscribeReq(BaseModel):
+    mode: str = "reuniao"
+    language: str = "pt"
+    multi_speaker: bool = True
+    participant_ids: list[str] = []
+    participant_id: str = "participante"
+    participant_name: str = "Participante"
+    model: Optional[str] = None
+
+
+class RenameSpeakerReq(BaseModel):
+    old_speaker_id: str
+    new_name: str
+    save_to_voicebank: bool = False
+
+
+class SwapSpeakersReq(BaseModel):
+    speaker_a_id: str
+    speaker_b_id: str
+    update_voicebank: bool = True
+
+
+class ReassignSegmentReq(BaseModel):
+    segment_index: int
+    speaker_id: str
+    speaker_name: str
+
+
+class SettingsUpdateReq(BaseModel):
+    model: Optional[str] = None
+    mode: Optional[str] = None
+    language: Optional[str] = None
+    auto_transcribe: Optional[bool] = None
+    user_name: Optional[str] = None
+    stage_scene: Optional[str] = None
+    gemini_api_key: Optional[str] = None
+    openai_api_key: Optional[str] = None
+    groq_api_key: Optional[str] = None
+
+
+# --- API Routes ---
+
+@app.get("/api/status")
+def api_status():
+    return get_recording_status()
+
+
+@app.post("/api/record/start")
+def api_record_start(req: RecordStartReq):
+    st = get_recording_status()
+    if st["recording"]:
+        return {"ok": True, "already_recording": True, "status": st}
+
+    with STATE_LOCK:
+        STATE["active_mode"] = req.mode
+        STATE["active_language"] = req.language
+        STATE["active_multi_speaker"] = req.multi_speaker
+        STATE["active_participant_ids"] = req.participant_ids
+        STATE["active_participant_id"] = req.participant_id
+        STATE["active_participant"] = req.participant_name
+        STATE["last_error"] = None
+
+    args = [str(GRAVADOR_BIN), "record"]
+    if req.custom_name:
+        safe = "".join(c for c in req.custom_name if c.isalnum() or c in "-_")[:40]
+        if safe:
+            args += ["86400", safe]
+
+    subprocess.Popen(
+        args,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    time.sleep(0.45)
+    return {"ok": True, "status": get_recording_status()}
+
+
+@app.post("/api/record/stop")
+def api_record_stop(req: RecordStopReq):
+    st = get_recording_status()
+    if not st["recording"]:
+        return {"ok": False, "message": "Nenhuma gravação ativa no momento."}
+
+    proc = subprocess.run([str(GRAVADOR_BIN), "stop"], capture_output=True, text=True, timeout=45)
+    latest_file = GRAVACOES_DIR / "ultima_gravacao.txt"
+    session_name = None
+    if latest_file.exists():
+        latest_path = Path(latest_file.read_text(encoding="utf-8").strip())
+        session_name = latest_path.name
+
+    started_transcription = False
+    if req.auto_transcribe and session_name and (GRAVACOES_DIR / session_name).exists():
+        with STATE_LOCK:
+            mode = STATE["active_mode"]
+            lang = STATE["active_language"]
+            part = STATE["active_participant"]
+            part_id = STATE["active_participant_id"]
+            multi = STATE["active_multi_speaker"]
+            part_ids = list(STATE["active_participant_ids"])
+        try:
+            start_transcription_thread(
+                session_name,
+                mode=mode,
+                language=lang,
+                participant_name=part,
+                participant_id=part_id,
+                multi_speaker=multi,
+                selected_contact_ids=part_ids,
+            )
+            started_transcription = True
+        except Exception as e:
+            with STATE_LOCK:
+                STATE["last_error"] = str(e)
+
+    return {
+        "ok": True,
+        "session": session_name,
+        "auto_transcribe_started": started_transcription,
+        "stdout": proc.stdout.strip(),
+    }
+
+
+@app.post("/api/transcribe/{session_name}")
+def api_transcribe(session_name: str, req: TranscribeReq):
+    try:
+        start_transcription_thread(
+            session_name=session_name,
+            mode=req.mode,
+            language=req.language,
+            participant_name=req.participant_name,
+            participant_id=req.participant_id,
+            multi_speaker=req.multi_speaker,
+            selected_contact_ids=req.participant_ids,
+            model_repo=req.model,
+        )
+        return {"ok": True, "session": session_name}
+    except FileNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except RuntimeError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+
+@app.post("/api/sessions/{session_name}/rename-speaker")
+def api_rename_speaker(session_name: str, req: RenameSpeakerReq):
+    """Renomeia todas as falas de um speaker (ex: Pessoa 1 -> Prof. Ana) e opcionalmente salva a voz em vozes/!"""
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    tr_file = sdir / "transcricao.json"
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not tr_file.exists():
+        raise HTTPException(status_code=404, detail="Transcrição não encontrada.")
+
+    new_name = req.new_name.strip()
+    if not new_name:
+        raise HTTPException(status_code=400, detail="Nome inválido.")
+
+    payload = json.loads(tr_file.read_text(encoding="utf-8"))
+    segments = payload.get("segments", [])
+
+    # Gera ou encontra contact_id para o novo nome
+    contacts = bootstrap_contacts()
+    existing = next((c for c in contacts if c["name"].lower() == new_name.lower()), None)
+    new_id = existing["id"] if existing else (
+        "".join(ch for ch in new_name.lower().replace(" ", "_") if ch.isalnum() or ch == "_")[:24] or f"contato_{int(time.time())}"
+    )
+
+    voice_saved = False
+    if req.save_to_voicebank:
+        voice_fname = f"{new_id}.m4a"
+        voice_saved = export_voice_sample_from_session(
+            session_dir=sdir,
+            segments=segments,
+            target_speaker_id=req.old_speaker_id,
+            dst_m4a=VOZES_DIR / voice_fname,
+        )
+        if existing:
+            if voice_saved:
+                existing["voice_sample"] = voice_fname
+        else:
+            parts = [p for p in new_name.split() if p]
+            initials = (parts[0][0] + (parts[1][0] if len(parts) > 1 else parts[0][1:2])).upper()
+            palette = ["#38bdf8", "#c084fc", "#fbbf24", "#fb7185", "#14f195", "#60a5fa"]
+            contacts.append({
+                "id": new_id,
+                "name": new_name,
+                "role": "Reconhecido de Call",
+                "initials": initials,
+                "color": palette[len(contacts) % len(palette)],
+                "is_self": False,
+                "voice_sample": voice_fname if voice_saved else None,
+            })
+        CONTACTS_FILE.write_text(json.dumps(contacts, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # Atualiza todos os segmentos daquele speaker
+    for seg in segments:
+        if seg.get("speaker_id") == req.old_speaker_id:
+            seg["speaker_id"] = new_id
+            seg["speaker"] = new_name
+
+    payload["stats"] = compute_speaker_stats(segments)
+    write_session_exports(sdir, payload)
+    return {"ok": True, "voice_saved": voice_saved, "new_id": new_id, "transcript": payload}
+
+
+@app.post("/api/sessions/{session_name}/swap-speakers")
+def api_swap_speakers(session_name: str, req: SwapSpeakersReq):
+    """Inverte todas as falas de 2 participantes e opcionalmente corrige as amostras em vozes/."""
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    tr_file = sdir / "transcricao.json"
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not tr_file.exists():
+        raise HTTPException(status_code=404, detail="Transcrição não encontrada.")
+    if not req.speaker_a_id or not req.speaker_b_id or req.speaker_a_id == req.speaker_b_id:
+        raise HTTPException(status_code=400, detail="Selecione dois participantes diferentes.")
+
+    payload = json.loads(tr_file.read_text(encoding="utf-8"))
+    segments = payload.get("segments", [])
+    contacts = bootstrap_contacts()
+
+    def resolve_name(sid: str) -> str:
+        c = next((x for x in contacts if x["id"] == sid), None)
+        if c:
+            return c["name"]
+        seg = next((s for s in segments if s.get("speaker_id") == sid), None)
+        return seg["speaker"] if seg else sid
+
+    name_a = resolve_name(req.speaker_a_id)
+    name_b = resolve_name(req.speaker_b_id)
+
+    swapped_count = 0
+    for seg in segments:
+        sid = seg.get("speaker_id")
+        if sid == req.speaker_a_id:
+            seg["speaker_id"] = req.speaker_b_id
+            seg["speaker"] = name_b
+            swapped_count += 1
+        elif sid == req.speaker_b_id:
+            seg["speaker_id"] = req.speaker_a_id
+            seg["speaker"] = name_a
+            swapped_count += 1
+
+    voices_updated = []
+    if req.update_voicebank:
+        backup_dir = VOZES_DIR / ".backup_orig"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        self_id = get_self_contact(contacts).get("id", "me")
+        for sid in (req.speaker_a_id, req.speaker_b_id):
+            if sid in (self_id, "me"):
+                continue
+            c = next((x for x in contacts if x["id"] == sid), None)
+            fname = (c.get("voice_sample") if c else None) or f"{sid}.m4a"
+            dst = VOZES_DIR / fname
+            if dst.exists() and not (backup_dir / fname).exists():
+                shutil.copy2(dst, backup_dir / fname)
+            ok = export_voice_sample_from_session(
+                session_dir=sdir,
+                segments=segments,
+                target_speaker_id=sid,
+                dst_m4a=dst,
+            )
+            if ok:
+                voices_updated.append(fname)
+                if c and not c.get("voice_sample"):
+                    c["voice_sample"] = fname
+        CONTACTS_FILE.write_text(json.dumps(contacts, ensure_ascii=False, indent=2), encoding="utf-8")
+        clear_voicebank_cache()
+
+    payload["stats"] = compute_speaker_stats(segments)
+    write_session_exports(sdir, payload)
+    return {
+        "ok": True,
+        "swapped_count": swapped_count,
+        "voices_updated": voices_updated,
+        "transcript": payload,
+    }
+
+
+@app.post("/api/sessions/{session_name}/reassign-segment")
+def api_reassign_segment(session_name: str, req: ReassignSegmentReq):
+    """Corrige quem falou em uma fala isolada específica da transcrição."""
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    tr_file = sdir / "transcricao.json"
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not tr_file.exists():
+        raise HTTPException(status_code=404, detail="Transcrição não encontrada.")
+
+    payload = json.loads(tr_file.read_text(encoding="utf-8"))
+    segments = payload.get("segments", [])
+    if req.segment_index < 0 or req.segment_index >= len(segments):
+        raise HTTPException(status_code=400, detail="Índice de fala inválido.")
+
+    segments[req.segment_index]["speaker_id"] = req.speaker_id
+    segments[req.segment_index]["speaker"] = req.speaker_name
+    payload["stats"] = compute_speaker_stats(segments)
+    write_session_exports(sdir, payload)
+    return {"ok": True, "transcript": payload}
+
+
+@app.get("/api/sessions")
+def api_sessions():
+    items = []
+    if not GRAVACOES_DIR.exists():
+        return {"sessions": []}
+
+    for d in sorted(GRAVACOES_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
+        if not d.is_dir() or d.name.startswith("."):
+            continue
+        has_audio = any((d / f).exists() for f in ("call_completa.m4a", "apenas_voce.m4a", "apenas_participantes.m4a"))
+        if not has_audio:
+            continue
+
+        tr_file = d / "transcricao.json"
+        tr_meta = None
+        if tr_file.exists():
+            try:
+                tr = json.loads(tr_file.read_text(encoding="utf-8"))
+                tr_meta = {
+                    "model": tr.get("model"),
+                    "mode": tr.get("mode"),
+                    "audio_duration_sec": tr.get("audio_duration_sec"),
+                    "elapsed_sec": tr.get("elapsed_sec"),
+                    "speed_factor": tr.get("speed_factor"),
+                    "stats": tr.get("stats"),
+                }
+            except Exception:
+                pass
+
+        total_mb = round(sum(f.stat().st_size for f in d.glob("*.m4a")) / (1024 * 1024), 1)
+        items.append(
+            {
+                "id": d.name,
+                "created_ts": int(d.stat().st_mtime),
+                "has_transcript": tr_file.exists(),
+                "dual_channel": (d / "apenas_voce.m4a").exists() and (d / "apenas_participantes.m4a").exists(),
+                "size_mb": total_mb,
+                "meta": tr_meta,
+            }
+        )
+    return {"sessions": items}
+
+
+@app.get("/api/sessions/{session_name}")
+def api_session_detail(session_name: str):
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not sdir.is_dir():
+        raise HTTPException(status_code=404, detail="Sessão não encontrada.")
+
+    tr_json = None
+    tr_file = sdir / "transcricao.json"
+    if tr_file.exists():
+        tr_json = json.loads(tr_file.read_text(encoding="utf-8"))
+
+    audio_files = [f.name for f in sorted(sdir.glob("*.m4a"))]
+    has_clean_audio = (sdir / "call_limpa.m4a").exists()
+    preferred_audio = (
+        "call_limpa.m4a"
+        if has_clean_audio
+        else ("call_completa.m4a" if (sdir / "call_completa.m4a").exists() else (audio_files[0] if audio_files else None))
+    )
+
+    return {
+        "id": session_name,
+        "has_transcript": tr_json is not None,
+        "transcript": tr_json,
+        "audio_files": audio_files,
+        "has_clean_audio": has_clean_audio,
+        "dual_channel": (sdir / "apenas_voce.m4a").exists() and (sdir / "apenas_participantes.m4a").exists(),
+        "preferred_audio_url": f"/api/audio/{session_name}/{preferred_audio}?t={int((sdir / preferred_audio).stat().st_mtime)}" if preferred_audio else None,
+        "has_txt": (sdir / "transcricao.txt").exists(),
+        "has_md": (sdir / "transcricao.md").exists(),
+    }
+
+
+@app.delete("/api/sessions/{session_name}")
+def api_delete_session(session_name: str):
+    """Remove uma gravação e sua transcrição do disco local."""
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or sdir == GRAVACOES_DIR.resolve() or not sdir.is_dir():
+        raise HTTPException(status_code=404, detail="Sessão não encontrada.")
+    with STATE_LOCK:
+        if STATE["transcribing"] and STATE["transcribe_session"] == session_name:
+            raise HTTPException(status_code=409, detail="Aguarde a transcrição terminar antes de excluir.")
+    shutil.rmtree(sdir)
+    return {"ok": True, "deleted": session_name}
+
+
+@app.post("/api/sessions/{session_name}/clean-echo")
+def api_clean_echo(session_name: str):
+    """Aplica Cancelamento de Eco Acústico (Streaming 6-Tap Wiener AEC) em SUBPROCESSO ISOLADO (0 MB retidos no servidor!)."""
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    mic_p = sdir / "apenas_voce.m4a"
+    sys_p = sdir / "apenas_participantes.m4a"
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not (mic_p.exists() and sys_p.exists()):
+        raise HTTPException(status_code=400, detail="Sessão precisa ter os 2 canais (apenas_voce.m4a e apenas_participantes.m4a).")
+
+    cmd = bg_worker_cmd([sys.executable, str(BACKEND_DIR / "aec.py"), str(sdir)])
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if proc.returncode != 0:
+        err = (proc.stderr.strip().splitlines() or ["Falha ao remover eco."])[-1]
+        raise HTTPException(status_code=500, detail=err)
+
+    info = {"bleed_detected": True, "corr": 0.0, "lag_ms": 0.0, "erle_db": 0.0}
+    for ln in proc.stdout.splitlines():
+        if ln.startswith("@@AEC@@"):
+            try:
+                info = json.loads(ln[len("@@AEC@@"):])
+            except Exception:
+                pass
+    return {"ok": True, "aec": info, "preferred_audio_url": f"/api/audio/{session_name}/call_limpa.m4a?t={int(time.time())}"}
+
+
+@app.get("/api/sessions/{session_name}/export/{fmt}")
+def api_export(session_name: str, fmt: str):
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not sdir.is_dir():
+        raise HTTPException(status_code=404, detail="Sessão não encontrada.")
+    fname = "transcricao.md" if fmt == "md" else "transcricao.txt"
+    fpath = sdir / fname
+    if not fpath.exists():
+        raise HTTPException(status_code=404, detail="Transcrição ainda não gerada.")
+    return FileResponse(fpath, filename=f"{session_name}_{fname}", media_type="text/plain; charset=utf-8")
+
+
+@app.get("/api/audio/{session_name}/{filename}")
+def api_audio(session_name: str, filename: str):
+    fpath = (GRAVACOES_DIR / session_name / filename).resolve()
+    if not str(fpath).startswith(str(GRAVACOES_DIR.resolve())) or not fpath.is_file():
+        raise HTTPException(status_code=404, detail="Áudio não encontrado.")
+    return FileResponse(fpath, media_type="audio/mp4")
+
+
+@app.get("/api/contacts")
+def api_contacts():
+    contacts = bootstrap_contacts()
+    return {"contacts": [enrich_contact(c) for c in contacts]}
+
+
+@app.post("/api/contacts")
+async def api_create_contact(
+    name: str = Form(...),
+    role: str = Form("Participante"),
+    color: str = Form("#38bdf8"),
+    avatar: Optional[UploadFile] = File(None),
+):
+    contacts = bootstrap_contacts()
+    cid = "".join(ch for ch in name.lower().replace(" ", "_") if ch.isalnum() or ch == "_")[:24] or f"pessoa_{int(time.time())}"
+    if any(c["id"] == cid for c in contacts):
+        cid = f"{cid}_{int(time.time()) % 1000}"
+
+    parts = [p for p in name.strip().split() if p]
+    initials = (parts[0][0] + (parts[1][0] if len(parts) > 1 else parts[0][1:2])).upper()
+
+    new_c = {
+        "id": cid,
+        "name": name.strip(),
+        "role": role.strip(),
+        "initials": initials,
+        "color": color,
+        "is_self": False,
+        "voice_sample": None,
+    }
+    contacts.append(new_c)
+    CONTACTS_FILE.write_text(json.dumps(contacts, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    if avatar and avatar.filename:
+        cdir = AVATARS_DIR / cid
+        cdir.mkdir(parents=True, exist_ok=True)
+        ext = Path(avatar.filename).suffix.lower() or ".jpg"
+        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+            ext = ".jpg"
+        data = await avatar.read()
+        (cdir / f"idle{ext}").write_bytes(data)
+
+    return {"ok": True, "contact": enrich_contact(new_c)}
+
+
+@app.post("/api/contacts/{contact_id}/avatar")
+async def api_upload_avatar(
+    contact_id: str,
+    slot: str = Form("idle"),
+    file: UploadFile = File(...),
+):
+    if slot not in ("idle", "blink", "mid", "ooh", "wide"):
+        raise HTTPException(status_code=400, detail="Slot inválido.")
+    cdir = (AVATARS_DIR / contact_id).resolve()
+    if not str(cdir).startswith(str(AVATARS_DIR.resolve())):
+        raise HTTPException(status_code=400, detail="ID inválido.")
+    cdir.mkdir(parents=True, exist_ok=True)
+    # Limpa extensões anteriores daquele slot
+    for old in cdir.glob(f"{slot}.*"):
+        old.unlink(missing_ok=True)
+    ext = Path(file.filename or "img.jpg").suffix.lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        ext = ".jpg"
+    (cdir / f"{slot}{ext}").write_bytes(await file.read())
+    contacts = bootstrap_contacts()
+    match = next((c for c in contacts if c["id"] == contact_id), None)
+    return {"ok": True, "contact": enrich_contact(match) if match else None}
+
+
+@app.delete("/api/contacts/{contact_id}")
+def api_delete_contact(contact_id: str):
+    """Remove um contato cadastrado (protege o perfil próprio e Equipe)."""
+    contacts = bootstrap_contacts()
+    target = next((c for c in contacts if c["id"] == contact_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Contato não encontrado.")
+    if target.get("is_self") or contact_id == "equipe":
+        raise HTTPException(status_code=400, detail="Este perfil padrão não pode ser excluído.")
+
+    contacts = [c for c in contacts if c["id"] != contact_id]
+    CONTACTS_FILE.write_text(json.dumps(contacts, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    cdir = (AVATARS_DIR / contact_id).resolve()
+    if str(cdir).startswith(str(AVATARS_DIR.resolve())) and cdir.exists():
+        shutil.rmtree(cdir, ignore_errors=True)
+    clear_voicebank_cache()
+    return {"ok": True, "deleted": contact_id}
+
+
+@app.post("/api/contacts/{contact_id}/generate-avatar")
+async def api_generate_avatar(
+    contact_id: str,
+    style: str = Form("sticker"),
+    provider: str = Form("auto"),
+    file: UploadFile = File(...),
+):
+    """Gera avatar animado (calado + falando) via BYOK (Gemini ou OpenAI do .env do próprio usuário)."""
+    cdir = (AVATARS_DIR / contact_id).resolve()
+    if not str(cdir).startswith(str(AVATARS_DIR.resolve())):
+        raise HTTPException(status_code=400, detail="ID inválido.")
+
+    env = read_env_keys()
+    if not env["GEMINI_API_KEY"] and not env["OPENAI_API_KEY"]:
+        raise HTTPException(
+            status_code=400,
+            detail="Configure sua GEMINI_API_KEY ou OPENAI_API_KEY em Chaves BYOK abaixo para gerar avatares com IA.",
+        )
+
+    import tempfile
+    from gerar_avatar import generate_avatar_pair
+
+    ext = Path(file.filename or "photo.jpg").suffix.lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        ext = ".jpg"
+
+    raw_bytes = await file.read()
+    with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+        tmp.write(raw_bytes)
+        tmp_path = Path(tmp.name)
+
+    try:
+        info = await asyncio.to_thread(
+            generate_avatar_pair,
+            photo_path=tmp_path,
+            out_dir=cdir,
+            style=style,
+            provider=provider,
+            gemini_key=env["GEMINI_API_KEY"],
+            openai_key=env["OPENAI_API_KEY"],
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=str(exc))
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    contacts = bootstrap_contacts()
+    match = next((c for c in contacts if c["id"] == contact_id), None)
+    return {"ok": True, "generated": info, "contact": enrich_contact(match) if match else None}
+
+
+@app.get("/api/avatars/{path:path}")
+def api_serve_avatar(path: str):
+    fpath = (AVATARS_DIR / path).resolve()
+    if not str(fpath).startswith(str(AVATARS_DIR.resolve())) or not fpath.is_file():
+        raise HTTPException(status_code=404, detail="Avatar não encontrado.")
+    return FileResponse(fpath)
+
+
+@app.get("/api/voices/{filename}")
+def api_serve_voice(filename: str):
+    fpath = (VOZES_DIR / filename).resolve()
+    if not str(fpath).startswith(str(VOZES_DIR.resolve())) or not fpath.is_file():
+        raise HTTPException(status_code=404, detail="Amostra de voz não encontrada.")
+    return FileResponse(fpath, media_type="audio/mp4")
+
+
+def list_stage_scenes() -> list[dict]:
+    scenes = [
+        {"id": "cyber", "name": "💻 Console", "url": None},
+    ]
+    builtins = [
+        ("magia", "🏰 Salão Mágico"),
+        ("podcast", "🎙️ Podcast Neon"),
+        ("lofi", "☕ Café Lo-Fi"),
+    ]
+    for sid, label in builtins:
+        for ext in (".jpg", ".png", ".webp", ".svg"):
+            fpath = SCENES_DIR / f"{sid}{ext}"
+            if fpath.exists():
+                scenes.append({"id": sid, "name": label, "url": f"/assets/scenes/{sid}{ext}?t={int(fpath.stat().st_mtime)}"})
+                break
+
+    for ext in (".jpg", ".jpeg", ".png", ".webp"):
+        cf = BACKGROUNDS_DIR / f"custom{ext}"
+        if cf.exists():
+            scenes.append({"id": "custom", "name": "🖼️ Meu Fundo", "url": f"/api/backgrounds/custom{ext}?t={int(cf.stat().st_mtime)}"})
+            break
+    return scenes
+
+
+@app.get("/api/scenes")
+def api_get_scenes():
+    s = load_settings()
+    return {"active": s.get("stage_scene", "magia"), "scenes": list_stage_scenes()}
+
+
+@app.post("/api/scenes/upload")
+async def api_upload_scene(file: UploadFile = File(...)):
+    """Permite subir qualquer imagem personalizada como cenário do palco (salva localmente em vozes/backgrounds/)."""
+    BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
+    for old in BACKGROUNDS_DIR.glob("custom.*"):
+        old.unlink(missing_ok=True)
+    ext = Path(file.filename or "bg.jpg").suffix.lower()
+    if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+        ext = ".jpg"
+    (BACKGROUNDS_DIR / f"custom{ext}").write_bytes(await file.read())
+    s = load_settings()
+    s["stage_scene"] = "custom"
+    save_settings(s)
+    return {"ok": True, "active": "custom", "scenes": list_stage_scenes()}
+
+
+@app.get("/api/backgrounds/{filename}")
+def api_serve_background(filename: str):
+    fpath = (BACKGROUNDS_DIR / filename).resolve()
+    if not str(fpath).startswith(str(BACKGROUNDS_DIR.resolve())) or not fpath.is_file():
+        raise HTTPException(status_code=404, detail="Fundo não encontrado.")
+    return FileResponse(fpath)
+
+
+@app.get("/assets/scenes/{filename}")
+def api_serve_builtin_scene(filename: str):
+    fpath = (SCENES_DIR / filename).resolve()
+    if not str(fpath).startswith(str(SCENES_DIR.resolve())) or not fpath.is_file():
+        raise HTTPException(status_code=404, detail="Cenário não encontrado.")
+    media = "image/svg+xml" if fpath.suffix.lower() == ".svg" else None
+    return FileResponse(fpath, media_type=media)
+
+
+@app.get("/api/settings")
+def api_get_settings():
+    s = load_settings()
+    env = read_env_keys()
+    return {
+        "settings": s,
+        "models": AVAILABLE_MODELS,
+        "scenes": list_stage_scenes(),
+        "byok": {
+            "has_gemini_key": bool(env["GEMINI_API_KEY"]),
+            "has_openai_key": bool(env["OPENAI_API_KEY"]),
+            "has_groq_key": bool(env["GROQ_API_KEY"]),
+        },
+    }
+
+
+@app.post("/api/settings")
+def api_save_settings(req: SettingsUpdateReq):
+    s = load_settings()
+    for field in ("model", "mode", "language", "auto_transcribe", "user_name", "stage_scene"):
+        val = getattr(req, field)
+        if val is not None:
+            s[field] = val.strip() if isinstance(val, str) else val
+    save_settings(s)
+
+    # Sincroniza o nome próprio no perfil is_self de vozes/contacts.json
+    if req.user_name is not None and req.user_name.strip():
+        clean_name = req.user_name.strip()
+        contacts = bootstrap_contacts()
+        for c in contacts:
+            if c.get("is_self"):
+                c["name"] = clean_name
+                parts = [p for p in clean_name.split() if p]
+                c["initials"] = (parts[0][0] + (parts[1][0] if len(parts) > 1 else parts[0][1:2])).upper()
+                break
+        CONTACTS_FILE.write_text(json.dumps(contacts, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    env_updates = {}
+    if req.gemini_api_key is not None:
+        env_updates["GEMINI_API_KEY"] = req.gemini_api_key
+    if req.openai_api_key is not None:
+        env_updates["OPENAI_API_KEY"] = req.openai_api_key
+    if req.groq_api_key is not None:
+        env_updates["GROQ_API_KEY"] = req.groq_api_key
+    if env_updates:
+        write_env_keys(env_updates)
+
+    return api_get_settings()
+
+
+@app.websocket("/ws/live")
+async def ws_live(websocket: WebSocket):
+    await websocket.accept()
+    try:
+        while True:
+            st = get_recording_status()
+            await websocket.send_json(st)
+            if st["recording"]:
+                await asyncio.sleep(0.08)
+            elif st["transcribing"]:
+                await asyncio.sleep(0.35)
+            else:
+                await asyncio.sleep(0.85)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
+
+
+# --- Frontend Static Serving ---
+@app.get("/")
+def serve_index():
+    idx = FRONTEND_DIR / "index.html"
+    if not idx.exists():
+        return HTMLResponse("<h1>Frontend ainda não compilado.</h1>", status_code=503)
+    return FileResponse(idx)
+
+
+@app.get("/dist/{filename}")
+def serve_dist(filename: str):
+    fpath = (FRONTEND_DIR / "dist" / filename).resolve()
+    if not str(fpath).startswith(str((FRONTEND_DIR / "dist").resolve())) or not fpath.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(fpath)
+
+
+@app.get("/src/{filename}")
+def serve_src(filename: str):
+    fpath = (FRONTEND_DIR / "src" / filename).resolve()
+    if not str(fpath).startswith(str((FRONTEND_DIR / "src").resolve())) or not fpath.is_file():
+        raise HTTPException(status_code=404)
+    return FileResponse(fpath)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    bootstrap_contacts()
+    uvicorn.run(app, host="127.0.0.1", port=4175, log_level="warning")

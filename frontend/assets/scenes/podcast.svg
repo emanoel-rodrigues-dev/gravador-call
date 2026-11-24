@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070d12"/>
+      <stop offset="50%" stop-color="#0b131c"/>
+      <stop offset="100%" stop-color="#110b1c"/>
+    </linearGradient>
+    <radialGradient id="greenLed" cx="18%" cy="35%" r="48%">
+      <stop offset="0%" stop-color="#a5ff5b" stop-opacity="0.26"/>
+      <stop offset="55%" stop-color="#14f195" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#070d12" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="violetLed" cx="84%" cy="35%" r="48%">
+      <stop offset="0%" stop-color="#c084fc" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#6366f1" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#070d12" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="acoustic" width="56" height="56" patternUnits="userSpaceOnUse">
+      <path d="M28 4 L52 28 L28 52 L4 28 Z" fill="#0d1720" stroke="#182735" stroke-width="1.5"/>
+      <path d="M28 12 L44 28 L28 44 L12 28 Z" fill="none" stroke="#12202c" stroke-width="1"/>
+    </pattern>
+    <filter id="glow"><feGaussianBlur stdDeviation="8" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+
+  <rect width="1280" height="540" fill="url(#bg)"/>
+  <rect width="1280" height="450" fill="url(#acoustic)" opacity="0.72"/>
+  <rect width="1280" height="540" fill="url(#greenLed)"/>
+  <rect width="1280" height="540" fill="url(#violetLed)"/>
+
+  <!-- Neon Studio Light Tubes -->
+  <g filter="url(#glow)">
+    <line x1="64" y1="68" x2="210" y2="214" stroke="#a5ff5b" stroke-width="5" stroke-linecap="round" opacity="0.88"/>
+    <line x1="1216" y1="68" x2="1070" y2="214" stroke="#c084fc" stroke-width="5" stroke-linecap="round" opacity="0.88"/>
+    <line x1="470" y1="42" x2="810" y2="42" stroke="#14f195" stroke-width="3.5" stroke-linecap="round" opacity="0.55"/>
+  </g>
+
+  <!-- Subtle Studio Mic Boom Silhouettes on Edges -->
+  <g fill="none" stroke="#060a0e" stroke-width="10" stroke-linecap="round" opacity="0.85">
+    <path d="M-20,540 L65,380 L125,355"/>
+    <path d="M1300,540 L1215,380 L1155,355"/>
+  </g>
+  <rect x="115" y="330" width="38" height="24" rx="12" fill="#13212c" stroke="#a5ff5b" stroke-opacity="0.35" stroke-width="1.5"/>
+  <rect x="1127" y="330" width="38" height="24" rx="12" fill="#181529" stroke="#c084fc" stroke-opacity="0.35" stroke-width="1.5"/>
+
+  <!-- Podcast Studio Desk Surface -->
+  <rect x="0" y="446" width="1280" height="94" fill="#060b10" opacity="0.92"/>
+  <line x1="0" y1="446" x2="1280" y2="446" stroke="url(#greenLed)" stroke-width="2"/>
+  <line x1="0" y1="446" x2="1280" y2="446" stroke="#223647" stroke-width="1.5"/>
+</svg>

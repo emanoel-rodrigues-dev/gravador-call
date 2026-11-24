@@ -1,0 +1,27 @@
+# Chaves privadas e configurações pessoais (NUNCA subir no Git!)
+.env
+backend/settings.json
+
+# Dados locais do usuário (gravações, vozes, avatares, atas)
+gravacoes/
+vozes/
+reunioes/
+.agents/
+
+# Modelos pesados baixados localmente (install.sh baixa automaticamente)
+backend/models/*.onnx
+*.onnx
+
+# Ambientes virtuais, caches e builds
+backend/.venv/
+backend/__pycache__/
+**/__pycache__/
+frontend/node_modules/
+frontend/dist/
+
+# Binários compilados localmente para o Mac do usuário
+Gravador Call Studio.app/
+gravador-call
+gravador-menu
+*.bak
+.DS_Store

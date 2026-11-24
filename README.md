@@ -1,0 +1,100 @@
+# 🎙️ Gravador Call Studio — Apple Silicon (100% Local • 0 Tokens)
+
+Gravador de reuniões, aulas e calls nativo para **macOS (Apple Silicon)** com **transcrição local em 0 tokens** (Apple MLX Whisper 4-bit), **separação automática de múltiplas vozes** (Biometria CAM++ ONNX), **cancelamento de eco sem fone** (6-Tap Wiener AEC) e **avatares reativos plug-and-play**.
+
+> **Privacidade absoluta:** seus áudios, transcrições, vozes cadastradas e chaves ficam **100% no seu Mac**. Nenhuma gravação é enviada para nuvem.
+
+---
+
+## ✨ Destaques
+
+- **🎧 Captura Dual-Channel Nativa (sem BlackHole / drivers virtuais):** usa `ScreenCaptureKit` + `AVAudioEngine` em Swift puro para gravar **seu microfone** (`apenas_voce.m4a`) e o **áudio da call** (`apenas_participantes.m4a`) em canais separados + mix completo (`call_completa.m4a`).
+- **⚡ Transcrição 100% Local com 0 Tokens (`Apple MLX`):** roda **`whisper-large-v3-turbo-q4`** (`442 MB`) direto na GPU Metal do Apple Silicon (~89x tempo real no M5 Pro) com VAD suave (pula silêncio puro sem cortar falas).
+- **🪶 Ultra-Leve na Memória RAM (Subprocesso Isolado):**
+  - Gravando ou em repouso: **`~55–90 MB` de RAM · `0%` CPU** (o Whisper nem fica na memória!).
+  - Ao transcrever: roda em subprocesso descartável e **devolve 100% da RAM** ao macOS assim que termina.
+  - App nativo `WKWebView` (~90 KB, zero Electron): fechou a janela → **`0 MB` de RAM**, nada flutuando na tela.
+- **👥 Diarização Multi-Vozes Inteligente (27 MB ONNX):**
+  - Reconhece automaticamente participantes cadastrados em `vozes/*.m4a` usando biometria **CAM++ 3D-Speaker** com adaptação acústica à call.
+  - Separa participantes novos como `Pessoa 1`, `Pessoa 2`... com renomeação em 1 clique + salvamento automático da amostra no Banco de Vozes.
+  - Inclui botões de **`⇄ Inverter 2 Vozes`**, correção de frase isolada e preview **`▶️ Ouvir voz`** das amostras cadastradas.
+- **🔇 Remoção de Eco (Modo Sem Fone):** detecta automaticamente vazamento do alto-falante no microfone via correlação FFT e aplica **6-Tap Frequency-Domain Wiener AEC** (~16 dB ERLE), gerando `call_limpa.m4a`.
+- **📋 Exportação Pronta para IA (`~2k tokens` em vez de `120k`):** salva automaticamente `transcricao.json`, `transcricao.txt` e `transcricao.md`, com botão **Copiar p/ IA** (ata executiva ou revisão de aula de inglês) e player sincronizado com clique-para-pular.
+- **🎨 Avatares Plug-and-Play (BYOK Opcional):** funciona 100% de graça com fotos locais ou iniciais. Opcionalmente, cada usuário pode colocar sua própria chave (`GEMINI_API_KEY` ou `OPENAI_API_KEY`) no `.env` local para gerar avatares estilizados (Calado + Falando) direto pela interface.
+
+---
+
+## 🏗️ Arquitetura
+
+```text
+gravador-call/
+├── Sources/
+│   ├── GravadorCall.swift        # CLI nativo macOS (ScreenCaptureKit + AVAudioEngine + níveis ao vivo)
+│   └── GravadorStudioApp.swift   # App nativo macOS (WKWebView, sem Electron, encerra limpo ao fechar)
+├── backend/
+│   ├── server.py                 # API FastAPI + WebSocket adaptativo + worker isolado
+│   ├── transcriber.py            # Motor MLX Whisper 4-bit + VAD suave + exports (.json/.txt/.md)
+│   ├── diarizer.py               # Biometria CAM++ (27 MB ONNX) + Diarização híbrida em 2 estágios
+│   ├── aec.py                    # Auto-detecção de eco (sem fone) + 6-Tap Wiener AEC
+│   ├── gerar_avatar.py           # Gerador BYOK opcional (Gemini / OpenAI)
+│   └── requirements.txt
+├── frontend/                     # React 19 + Chakra UI v3 + esbuild
+├── install.sh                    # Instalador 1-comando para macOS Apple Silicon
+├── abrir-app.sh                  # Atalho para subir o servidor local na porta 4175
+└── .env.example                  # Exemplo de chaves BYOK opcionais
+```
+
+---
+
+## 🚀 Instalação Rápida (macOS Apple Silicon)
+
+### Pré-requisitos
+- **macOS 14+** em chip **Apple Silicon** (`M1` / `M2` / `M3` / `M4` / `M5`)
+- Xcode Command Line Tools (`xcode-select --install`)
+- Homebrew com `ffmpeg`, `node` e `uv` (ou `python@3.12`):
+  ```bash
+  brew install ffmpeg node uv
+  ```
+
+### Instalar em 1 comando
+```bash
+git clone <url-do-seu-repo>
+cd gravador-call
+chmod +x install.sh abrir-app.sh
+./install.sh
+```
+
+### Abrir o aplicativo
+- **App Nativo macOS (recomendado):** dê dois cliques em **`Gravador Call Studio.app`** (ou rode `open "Gravador Call Studio.app"`).
+- **Via navegador:** rode `./abrir-app.sh` e abra `http://localhost:4175`.
+
+> Na primeira gravação, o macOS solicitará permissão de **Microfone** e **Gravação de Tela e Áudio do Sistema** (usada exclusivamente pelo `ScreenCaptureKit` para capturar o áudio da call sem instalar drivers virtuais).
+
+---
+
+## 📊 Benchmarks Reais (Apple M5 Pro · 24 GB)
+
+| Métrica | Resultado Medido |
+|---|---|
+| Modelo padrão (`whisper-large-v3-turbo-q4`) | `442 MB` em disco |
+| Velocidade (`65s` áudio real PT-BR/EN) | `0,73s` (**`89.5x`** tempo real por canal) |
+| RAM em repouso / gravando | **`54–90 MB`** (`0.0%` CPU) |
+| RAM após fechar o App Nativo | **`0 MB`** |
+| Tokens gastos na transcrição | **`0 tokens`** |
+| Cancelamento de eco sem fone (`aec.py`) | **`16,6 dB ERLE`** (~98% da energia de eco removida) |
+
+---
+
+## 🔐 Segurança & Open Source (BYOK)
+
+O arquivo [`.gitignore`](.gitignore) protege automaticamente:
+- `.env` e `backend/settings.json` (chaves e preferências locais)
+- `gravacoes/` (suas gravações e transcrições)
+- `vozes/` (amostras de voz e avatares da sua equipe)
+- `reunioes/` (suas atas)
+
+---
+
+## 📄 Licença
+
+Distribuído sob a licença **MIT**. Veja [`LICENSE`](LICENSE) para mais detalhes.
