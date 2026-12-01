@@ -518,44 +518,66 @@ export function LiveStudioView({
             gap="3"
           >
             {multiSpeaker ? (
-              <>
-                <Flex gap="3" flexWrap="wrap" justify="center" align="center" maxW="340px">
-                  {selectedGroupContacts.map((p) => (
-                    <Flex key={p.id} direction="column" align="center" gap="1">
-                      <PlugAvatar contact={p} level={effectiveSys} size={62} rounded="16px" />
-                      <Text fontSize="10px" fontWeight="700" color={effectiveSys > 0.08 ? p.color : '#86a690'}>
-                        {p.name.replace(/^Prof\.\s*/i, '').split(' ')[0]}
-                      </Text>
-                    </Flex>
-                  ))}
-                  {selectedIds.length === 0 && (
-                    <Flex direction="column" align="center" gap="1">
-                      <Flex
-                        w="66px"
-                        h="66px"
-                        borderRadius="16px"
-                        bg="#101d15"
-                        border="1px dashed #32543c"
-                        align="center"
-                        justify="center"
-                        fontSize="18px"
-                        color="#7da388"
-                      >
-                        +?
+              selectedIds.length === 1 && selectedGroupContacts[0] ? (
+                <>
+                  <PlugAvatar contact={selectedGroupContacts[0]} level={effectiveSys} size={114} rounded="20px" showLedBars />
+                  <Box textAlign="center">
+                    <Text fontSize="15px" fontWeight="800" color={effectiveSys > 0.08 ? selectedGroupContacts[0].color : '#d5e6da'}>
+                      {selectedGroupContacts[0].name}
+                    </Text>
+                    <Text fontSize="11px" color="#6c8c75" fontFamily="ui-monospace, monospace">
+                      {effectiveSys > 0.08 ? '● ÁUDIO DA CALL ATIVO' : '○ ÁUDIO DA CALL EM ESPERA'}
+                    </Text>
+                  </Box>
+                </>
+              ) : (
+                <>
+                  <Flex gap="3.5" flexWrap="wrap" justify="center" align="center" maxW="380px">
+                    {selectedGroupContacts.map((p) => (
+                      <Flex key={p.id} direction="column" align="center" gap="1">
+                        <PlugAvatar
+                          contact={p}
+                          level={effectiveSys}
+                          size={selectedGroupContacts.length <= 2 ? 96 : 78}
+                          rounded="18px"
+                          showLedBars={selectedGroupContacts.length <= 2}
+                        />
+                        <Text fontSize="11px" fontWeight="700" color={effectiveSys > 0.08 ? p.color : '#86a690'}>
+                          {p.name.replace(/^Prof\.\s*/i, '').split(' ')[0]}
+                        </Text>
                       </Flex>
-                      <Text fontSize="10px" color="#6f9079">+ Novos</Text>
-                    </Flex>
-                  )}
-                </Flex>
-                <Box textAlign="center">
-                  <Text fontSize="14px" fontWeight="800" color={effectiveSys > 0.08 ? '#c084fc' : '#d5e6da'}>
-                    {selectedIds.length > 0 ? `Sala com ${selectedIds.length} pessoas` : 'Sala em Grupo • Auto-Detectar Vozes'}
-                  </Text>
-                  <Text fontSize="11px" color="#6c8c75" fontFamily="ui-monospace, monospace">
-                    {effectiveSys > 0.08 ? '● ÁUDIO DA CALL ATIVO' : '○ ÁUDIO DA CALL EM ESPERA'}
-                  </Text>
-                </Box>
-              </>
+                    ))}
+                    {selectedIds.length === 0 && (
+                      <Flex direction="column" align="center" gap="1">
+                        <Flex
+                          w="78px"
+                          h="78px"
+                          borderRadius="18px"
+                          bg="#101d15"
+                          border="1px dashed #32543c"
+                          align="center"
+                          justify="center"
+                          fontSize="18px"
+                          color="#7da388"
+                        >
+                          +?
+                        </Flex>
+                        <Text fontSize="10.5px" color="#6f9079">+ Novos</Text>
+                      </Flex>
+                    )}
+                  </Flex>
+                  <Box textAlign="center">
+                    <Text fontSize="14px" fontWeight="800" color={effectiveSys > 0.08 ? '#c084fc' : '#d5e6da'}>
+                      {selectedIds.length > 0
+                        ? `Sala com ${selectedIds.length} ${selectedIds.length === 1 ? 'pessoa' : 'pessoas'}`
+                        : 'Sala em Grupo • Auto-Detectar Vozes'}
+                    </Text>
+                    <Text fontSize="11px" color="#6c8c75" fontFamily="ui-monospace, monospace">
+                      {effectiveSys > 0.08 ? '● ÁUDIO DA CALL ATIVO' : '○ ÁUDIO DA CALL EM ESPERA'}
+                    </Text>
+                  </Box>
+                </>
+              )
             ) : (
               <>
                 <PlugAvatar contact={singleContact} level={effectiveSys} size={114} rounded="20px" showLedBars />

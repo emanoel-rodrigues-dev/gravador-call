@@ -85,6 +85,21 @@ chmod +x install.sh abrir-app.sh
 
 ---
 
+## 🎨 Avatares Animados (Plug-and-Play • BYOK Opcional)
+
+O palco ao vivo funciona **100% de graça sem nenhuma chave** (com iniciais reativas ou fotos locais). Se você quiser transformar fotos da sua equipe em **avatares animados de 4 frames** (`idle` calado, `blink` piscando, `mid` semi-aberto e `wide` falando) com 1 clique:
+
+1. Abra a aba **Contatos & Configs** no app e cole sua própria chave em **Chaves BYOK Opcionais**:
+   - **`GEMINI_API_KEY`** (Google AI Studio — `gemini-2.5-flash-image`), **e/ou**
+   - **`OPENAI_API_KEY`** (OpenAI — `gpt-image-1`).
+   *(Salvas apenas no seu `.env` local, ignorado pelo `.gitignore`; se ambas estiverem configuradas, há fallback automático.)*
+2. Escolha o estilo desejado (**Sticker Pop-Art**, **Ilustrado** ou **Pixel Art**) — todos os prompts já vêm embutidos em [`backend/gerar_avatar.py`](backend/gerar_avatar.py).
+3. Clique em **`✨ Foto → Sticker`** em qualquer contato (ou ative **`✨ Estilizar Sticker: ON`** ao cadastrar alguém novo) e selecione uma foto:
+   - O gerador usa automaticamente o **avatar do perfil principal** como referência visual de estilo para manter toda a equipe padronizada no mesmo traço.
+4. **Sem chave de API?** Clique em **`📋 Copiar Prompt (Gemini / ChatGPT)`** na própria tela para copiar os prompts oficiais, gerar grátis pela web e subir as imagens manualmente.
+
+---
+
 ## 🔐 Segurança & Open Source (BYOK)
 
 O arquivo [`.gitignore`](.gitignore) protege automaticamente:

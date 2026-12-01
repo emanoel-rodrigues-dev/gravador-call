@@ -53,23 +53,33 @@ def build_multipart(fields, files):
     return boundary, bytes(body)
 
 
-def call_gemini_edit(api_key: str, image_path: str, prompt: str, model: str = "gemini-2.5-flash-image"):
+def _read_image_meta(image_path: str):
     with open(image_path, "rb") as f:
-        img_b64 = base64.b64encode(f.read()).decode("ascii")
-
+        img_bytes = f.read()
     ext = os.path.splitext(image_path)[1].lower()
     mime = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
+    return img_bytes, mime, os.path.basename(image_path)
+
+
+def call_gemini_edit(
+    api_key: str,
+    image_path: str,
+    prompt: str,
+    model: str = "gemini-2.5-flash-image",
+    style_ref_path: Optional[str] = None,
+):
+    img_bytes, mime, _ = _read_image_meta(image_path)
+    parts = [
+        {"inline_data": {"mime_type": mime, "data": base64.b64encode(img_bytes).decode("ascii")}},
+    ]
+    if style_ref_path and os.path.isfile(style_ref_path):
+        ref_bytes, ref_mime, _ = _read_image_meta(style_ref_path)
+        parts.append({"inline_data": {"mime_type": ref_mime, "data": base64.b64encode(ref_bytes).decode("ascii")}})
+    parts.append({"text": prompt})
 
     payload = json.dumps(
         {
-            "contents": [
-                {
-                    "parts": [
-                        {"inline_data": {"mime_type": mime, "data": img_b64}},
-                        {"text": prompt},
-                    ]
-                }
-            ],
+            "contents": [{"parts": parts}],
             "generationConfig": {
                 "responseModalities": ["TEXT", "IMAGE"],
             },
@@ -100,16 +110,21 @@ def call_gemini_edit(api_key: str, image_path: str, prompt: str, model: str = "g
     raise RuntimeError(f"Gemini não retornou imagem: {json.dumps(result)[:300]}")
 
 
-def call_openai_edit(api_key: str, image_path: str, prompt: str, model: str = "gpt-image-1", quality: str = "medium"):
-    with open(image_path, "rb") as f:
-        img_bytes = f.read()
-
-    ext = os.path.splitext(image_path)[1].lower()
-    mime = "image/png" if ext == ".png" else ("image/webp" if ext == ".webp" else "image/jpeg")
-    filename = os.path.basename(image_path)
+def call_openai_edit(
+    api_key: str,
+    image_path: str,
+    prompt: str,
+    model: str = "gpt-image-1",
+    quality: str = "medium",
+    style_ref_path: Optional[str] = None,
+):
+    img_bytes, mime, filename = _read_image_meta(image_path)
 
     fields = {"model": model, "prompt": prompt, "size": "1024x1024", "quality": quality}
     files = [("image[]", filename, mime, img_bytes)]
+    if style_ref_path and os.path.isfile(style_ref_path):
+        ref_bytes, ref_mime, ref_name = _read_image_meta(style_ref_path)
+        files.append(("image[]", ref_name, ref_mime, ref_bytes))
     boundary, payload = build_multipart(fields, files)
 
     req = urllib.request.Request(
@@ -139,31 +154,97 @@ def call_openai_edit(api_key: str, image_path: str, prompt: str, model: str = "g
 
 STYLE_PROMPTS = {
     "sticker": (
-        "Transform the person in this photo into a sleek modern pop-art die-cut character sticker bust portrait (1:1 square) "
-        "with a clean white sticker outline border, faithfully preserving their real facial identity, hair, glasses/accessories, and expression. "
-        "Make it a flattering, natural front-facing eye-level bust portrait with balanced proportions (NO caricature distortion). "
-        "Remove the photo background completely and place the sticker centered on a clean solid dark slate background (#0e161d). "
-        "Expression: relaxed warm closed-mouth smile looking at camera (IDLE state). Crisp modern vector illustration linework, NO text."
+        "Transform the person in Image 1 into a sleek modern pop-art die-cut character sticker bust portrait (1:1 square) "
+        "with bold crisp black ink outlines, clean flat comic cel-shading with soft warm highlights, and a thick solid pure-white sticker outline border "
+        "wrapping the entire curved bust silhouette (head, neck, and collar/shoulders with a clean curved bottom edge). "
+        "Faithfully preserve the real person's facial identity, gender, skin tone, hair, beard/makeup, glasses/accessories, and natural proportions from Image 1 (NO caricature distortion). "
+        "Remove the original photo background completely and center the sticker on a clean solid dark slate background (#121b22). "
+        "Expression: relaxed warm closed-mouth smile looking directly at camera (IDLE state). NO text, NO extra props."
     ),
     "ilustrado": (
-        "Transform the person in this photo into a clean, modern stylized digital avatar bust portrait (1:1 square), "
+        "Transform the person in Image 1 into a clean, modern stylized digital avatar bust portrait (1:1 square), "
         "faithfully preserving their real facial likeness, hair, and natural features. "
         "Make it a flattering front-facing eye-level portrait with clean soft studio lighting and zero background clutter. "
-        "Solid dark slate background (#0e161d), calm friendly closed-mouth smile (IDLE state), high-craft profile illustration, NO text."
+        "Solid dark slate background (#121b22), calm friendly closed-mouth smile (IDLE state), high-craft profile illustration, NO text."
     ),
     "pixel": (
-        "Transform the person in this photo into a crisp 32-bit hi-bit pixel art avatar bust portrait (1:1 square), "
+        "Transform the person in Image 1 into a crisp 32-bit hi-bit pixel art avatar bust portrait (1:1 square), "
         "faithfully preserving their real facial likeness and hairstyle. "
         "Front-facing bust centered on a solid dark console green-black background (#101a14), crisp pixel edges, "
         "calm friendly closed-mouth smile (IDLE state), NO text."
     ),
 }
 
+STYLE_REF_ADDENDUM = (
+    " STYLE REFERENCE LOCK: Image 2 is an existing team sticker provided ONLY as the art-direction template. "
+    "Match Image 2's exact illustration style, black ink line weight, cel-shading palette finish, thick pure-white die-cut border thickness, "
+    "curved bust framing/scale, and solid dark slate background (#121b22) so both avatars look like they belong to the exact same sticker pack. "
+    "CRITICAL: Draw ONLY the person from Image 1 — do NOT copy the face, hair, beard, gender, or clothing of Image 2."
+)
+
 TALK_PROMPT = (
-    "Edit this exact portrait to create the TALKING animation frame. "
-    "CRITICAL LOCK: Keep the exact same framing, head position, face shape, hair, eyes, eyebrows, clothing, lighting, art style, and solid dark background 100% identical pixel-for-pixel. "
+    "Edit this exact portrait to create the WIDE TALKING animation frame. "
+    "CRITICAL LOCK: Keep the exact same framing, white sticker border, head position, face shape, hair, eyes, eyebrows, clothing, lighting, art style, and solid dark background 100% identical pixel-for-pixel. "
     "ONLY change the mouth: open their mouth naturally mid-sentence in a friendly speaking expression."
 )
+
+MID_PROMPT = (
+    "Edit this exact portrait to create the HALF-OPEN TALKING animation frame. "
+    "CRITICAL LOCK: Keep the exact same framing, white sticker border, head position, face shape, hair, eyes, eyebrows, clothing, lighting, art style, and solid dark background 100% identical pixel-for-pixel. "
+    "ONLY change the mouth: slightly part/open their mouth in a natural mid-speech expression (smaller opening than wide talking, showing a hint of upper teeth)."
+)
+
+BLINK_PROMPT = (
+    "Edit this exact portrait to create the BLINKING animation frame. "
+    "CRITICAL LOCK: Keep the exact same framing, white sticker border, head position, face shape, hair, eyebrows, nose, closed smiling mouth, clothing, lighting, art style, and solid dark background 100% identical pixel-for-pixel. "
+    "ONLY change the eyes: close both eyelids naturally in a relaxed friendly blink with smooth curved closed-eyelid ink lines."
+)
+
+
+def _run_provider_pair(
+    chosen: str,
+    photo_path: Path,
+    out_dir: Path,
+    idle_prompt: str,
+    gemini_key: str,
+    openai_key: str,
+    style_ref: Optional[str],
+) -> dict:
+    """Gera o kit completo de 4 frames animados: idle + blink + mid + wide."""
+    if chosen == "gemini":
+        if not gemini_key:
+            raise RuntimeError("GEMINI_API_KEY não configurada no .env local.")
+        idle_bytes, mime1 = call_gemini_edit(
+            gemini_key, str(photo_path), idle_prompt, style_ref_path=style_ref
+        )
+        ext1 = ".jpg" if "jpeg" in mime1 else ".png"
+        idle_path = out_dir / f"idle{ext1}"
+        idle_path.write_bytes(idle_bytes)
+
+        frames = {"idle": idle_path.name}
+        for slot, prompt in (("blink", BLINK_PROMPT), ("mid", MID_PROMPT), ("wide", TALK_PROMPT)):
+            raw, mime = call_gemini_edit(gemini_key, str(idle_path), prompt)
+            ext = ".jpg" if "jpeg" in mime else ".png"
+            fpath = out_dir / f"{slot}{ext}"
+            fpath.write_bytes(raw)
+            frames[slot] = fpath.name
+        return frames
+
+    if not openai_key:
+        raise RuntimeError("OPENAI_API_KEY não configurada no .env local.")
+    idle_bytes, _ = call_openai_edit(
+        openai_key, str(photo_path), idle_prompt, style_ref_path=style_ref
+    )
+    idle_path = out_dir / "idle.png"
+    idle_path.write_bytes(idle_bytes)
+
+    frames = {"idle": idle_path.name}
+    for slot, prompt in (("blink", BLINK_PROMPT), ("mid", MID_PROMPT), ("wide", TALK_PROMPT)):
+        raw, _ = call_openai_edit(openai_key, str(idle_path), prompt)
+        fpath = out_dir / f"{slot}.png"
+        fpath.write_bytes(raw)
+        frames[slot] = fpath.name
+    return frames
 
 
 def generate_avatar_pair(
@@ -173,51 +254,56 @@ def generate_avatar_pair(
     provider: str = "auto",
     gemini_key: str = "",
     openai_key: str = "",
+    style_ref_path: Optional[Path] = None,
 ) -> dict:
-    """Gera `idle` + `wide` (falando) alinhados pixel-a-pixel na pasta do contato."""
+    """Gera o kit animado completo (`idle`, `blink`, `mid`, `wide`) alinhado pixel-a-pixel na pasta do contato."""
     if style not in STYLE_PROMPTS:
         style = "sticker"
 
-    chosen = provider
-    if chosen == "auto":
+    providers_to_try: list[str] = []
+    if provider == "auto":
         if gemini_key:
-            chosen = "gemini"
-        elif openai_key:
-            chosen = "openai"
-        else:
-            raise RuntimeError(
-                "Nenhuma chave BYOK configurada. Adicione sua GEMINI_API_KEY ou OPENAI_API_KEY em Contatos & Configs."
-            )
+            providers_to_try.append("gemini")
+        if openai_key:
+            providers_to_try.append("openai")
+    else:
+        providers_to_try.append(provider)
+
+    if not providers_to_try:
+        raise RuntimeError(
+            "Nenhuma chave BYOK configurada. Adicione sua GEMINI_API_KEY ou OPENAI_API_KEY em Contatos & Configs."
+        )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    for slot in ("idle", "wide"):
-        for old in out_dir.glob(f"{slot}.*"):
-            old.unlink(missing_ok=True)
+    style_ref = str(style_ref_path) if (style_ref_path and Path(style_ref_path).is_file()) else None
+    idle_prompt = STYLE_PROMPTS[style] + (STYLE_REF_ADDENDUM if style_ref and style == "sticker" else "")
 
-    if chosen == "gemini":
-        if not gemini_key:
-            raise RuntimeError("GEMINI_API_KEY não configurada no .env local.")
-        idle_bytes, mime1 = call_gemini_edit(gemini_key, str(photo_path), STYLE_PROMPTS[style])
-        ext1 = ".jpg" if "jpeg" in mime1 else ".png"
-        idle_path = out_dir / f"idle{ext1}"
-        idle_path.write_bytes(idle_bytes)
+    last_error: Optional[Exception] = None
+    for chosen in providers_to_try:
+        try:
+            for slot in ("idle", "wide", "mid", "blink", "ooh"):
+                for old in out_dir.glob(f"{slot}.*"):
+                    old.unlink(missing_ok=True)
+            frames = _run_provider_pair(
+                chosen=chosen,
+                photo_path=photo_path,
+                out_dir=out_dir,
+                idle_prompt=idle_prompt,
+                gemini_key=gemini_key,
+                openai_key=openai_key,
+                style_ref=style_ref,
+            )
+            return {
+                "provider": chosen,
+                "style": style,
+                "used_style_ref": bool(style_ref),
+                **frames,
+            }
+        except Exception as exc:
+            last_error = exc
+            continue
 
-        talk_bytes, mime2 = call_gemini_edit(gemini_key, str(idle_path), TALK_PROMPT)
-        ext2 = ".jpg" if "jpeg" in mime2 else ".png"
-        wide_path = out_dir / f"wide{ext2}"
-        wide_path.write_bytes(talk_bytes)
-    else:
-        if not openai_key:
-            raise RuntimeError("OPENAI_API_KEY não configurada no .env local.")
-        idle_bytes, _ = call_openai_edit(openai_key, str(photo_path), STYLE_PROMPTS[style])
-        idle_path = out_dir / "idle.png"
-        idle_path.write_bytes(idle_bytes)
-
-        talk_bytes, _ = call_openai_edit(openai_key, str(idle_path), TALK_PROMPT)
-        wide_path = out_dir / "wide.png"
-        wide_path.write_bytes(talk_bytes)
-
-    return {"provider": chosen, "style": style, "idle": idle_path.name, "wide": wide_path.name}
+    raise RuntimeError(str(last_error) if last_error else "Falha ao gerar avatar via IA.")
 
 
 def main():

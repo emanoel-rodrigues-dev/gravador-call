@@ -795,11 +795,29 @@ def api_contacts():
     return {"contacts": [enrich_contact(c) for c in contacts]}
 
 
+def _find_style_reference(exclude_contact_id: str) -> Optional[Path]:
+    """Usa o avatar do perfil principal (is_self) como referência visual de estilo para manter o time padronizado."""
+    contacts = bootstrap_contacts()
+    owner = next((c for c in contacts if c.get("is_self")), None)
+    if not owner or owner.get("id") == exclude_contact_id:
+        return None
+    owner_dir = AVATARS_DIR / owner["id"]
+    if not owner_dir.is_dir():
+        return None
+    for ext in (".png", ".jpg", ".jpeg", ".webp"):
+        cand = owner_dir / f"idle{ext}"
+        if cand.is_file():
+            return cand
+    return None
+
+
 @app.post("/api/contacts")
 async def api_create_contact(
     name: str = Form(...),
     role: str = Form("Participante"),
     color: str = Form("#38bdf8"),
+    stylize: bool = Form(False),
+    style: str = Form("sticker"),
     avatar: Optional[UploadFile] = File(None),
 ):
     contacts = bootstrap_contacts()
@@ -822,6 +840,7 @@ async def api_create_contact(
     contacts.append(new_c)
     CONTACTS_FILE.write_text(json.dumps(contacts, ensure_ascii=False, indent=2), encoding="utf-8")
 
+    generated_info = None
     if avatar and avatar.filename:
         cdir = AVATARS_DIR / cid
         cdir.mkdir(parents=True, exist_ok=True)
@@ -829,9 +848,39 @@ async def api_create_contact(
         if ext not in (".jpg", ".jpeg", ".png", ".webp"):
             ext = ".jpg"
         data = await avatar.read()
-        (cdir / f"idle{ext}").write_bytes(data)
+        env = read_env_keys()
+        if stylize and (env["GEMINI_API_KEY"] or env["OPENAI_API_KEY"]):
+            import tempfile
+            from gerar_avatar import generate_avatar_pair
 
-    return {"ok": True, "contact": enrich_contact(new_c)}
+            with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+                tmp.write(data)
+                tmp_path = Path(tmp.name)
+            try:
+                generated_info = await asyncio.to_thread(
+                    generate_avatar_pair,
+                    photo_path=tmp_path,
+                    out_dir=cdir,
+                    style=style,
+                    provider="auto",
+                    gemini_key=env["GEMINI_API_KEY"],
+                    openai_key=env["OPENAI_API_KEY"],
+                    style_ref_path=_find_style_reference(cid),
+                )
+            except Exception as exc:
+                # Salva a foto crua como fallback para não perder o cadastro
+                (cdir / f"idle{ext}").write_bytes(data)
+                return {
+                    "ok": True,
+                    "contact": enrich_contact(new_c),
+                    "warning": f"Contato salvo com foto original (erro ao estilizar: {exc})",
+                }
+            finally:
+                tmp_path.unlink(missing_ok=True)
+        else:
+            (cdir / f"idle{ext}").write_bytes(data)
+
+    return {"ok": True, "contact": enrich_contact(new_c), "generated": generated_info}
 
 
 @app.post("/api/contacts/{contact_id}/avatar")
@@ -878,6 +927,22 @@ def api_delete_contact(contact_id: str):
     return {"ok": True, "deleted": contact_id}
 
 
+@app.get("/api/avatar-prompts")
+def api_avatar_prompts():
+    """Retorna os prompts oficiais embutidos para geração de avatares animados (BYOK ou manual)."""
+    from gerar_avatar import STYLE_PROMPTS, STYLE_REF_ADDENDUM, BLINK_PROMPT, MID_PROMPT, TALK_PROMPT
+
+    return {
+        "styles": STYLE_PROMPTS,
+        "style_ref_addendum": STYLE_REF_ADDENDUM,
+        "frames": {
+            "blink": BLINK_PROMPT,
+            "mid": MID_PROMPT,
+            "wide": TALK_PROMPT,
+        },
+    }
+
+
 @app.post("/api/contacts/{contact_id}/generate-avatar")
 async def api_generate_avatar(
     contact_id: str,
@@ -918,6 +983,7 @@ async def api_generate_avatar(
             provider=provider,
             gemini_key=env["GEMINI_API_KEY"],
             openai_key=env["OPENAI_API_KEY"],
+            style_ref_path=_find_style_reference(contact_id),
         )
     except Exception as exc:
         raise HTTPException(status_code=502, detail=str(exc))

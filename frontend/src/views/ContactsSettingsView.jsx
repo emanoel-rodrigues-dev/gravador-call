@@ -7,6 +7,9 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
   const [newRole, setNewRole] = useState('Equipe');
   const [newColor, setNewColor] = useState('#38bdf8');
   const [newPhoto, setNewPhoto] = useState(null);
+  const [newStylize, setNewStylize] = useState(true);
+  const [avatarStyle, setAvatarStyle] = useState('sticker');
+  const [promptCopied, setPromptCopied] = useState(false);
   const [creating, setCreating] = useState(false);
 
   const [geminiKey, setGeminiKey] = useState('');
@@ -56,6 +59,36 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
     }
   };
 
+  const AVATAR_STYLES = [
+    { id: 'sticker', label: '🏷️ Sticker Pop-Art' },
+    { id: 'ilustrado', label: '🎨 Ilustrado' },
+    { id: 'pixel', label: '👾 Pixel Art' },
+  ];
+
+  const handleCopyPrompt = async () => {
+    try {
+      const res = await fetch('/api/avatar-prompts');
+      const data = await res.json();
+      const basePrompt = data.styles?.[avatarStyle] || data.styles?.sticker || '';
+      const refNote = avatarStyle === 'sticker' ? `\n\n[OPCIONAL — se anexar seu avatar principal como Imagem 2 para manter toda a equipe no mesmo traço:]\n${data.style_ref_addendum || ''}` : '';
+      const fullText = [
+        `=== 1) FRAME CALADO (idle) — Anexe a foto da pessoa como Imagem 1 ===`,
+        basePrompt + refNote,
+        `\n=== 2) FRAME PISCANDO (blink) — Envie a imagem gerada acima + este prompt ===`,
+        data.frames?.blink || '',
+        `\n=== 3) FRAME BOCA SEMI-ABERTA (mid) — Envie a imagem idle + este prompt ===`,
+        data.frames?.mid || '',
+        `\n=== 4) FRAME FALANDO (wide) — Envie a imagem idle + este prompt ===`,
+        data.frames?.wide || '',
+      ].join('\n');
+      await navigator.clipboard.writeText(fullText);
+      setPromptCopied(true);
+      setTimeout(() => setPromptCopied(false), 3000);
+    } catch {
+      setAiError('Não foi possível copiar o prompt.');
+    }
+  };
+
   const handleGenerateAvatarAI = async (contactId, file) => {
     if (!file) return;
     setAiBusyId(contactId);
@@ -63,7 +96,7 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
     setAiError('');
     try {
       const fd = new FormData();
-      fd.append('style', 'sticker');
+      fd.append('style', avatarStyle);
       fd.append('provider', 'auto');
       fd.append('file', file);
       const res = await fetch(`/api/contacts/${encodeURIComponent(contactId)}/generate-avatar`, {
@@ -74,9 +107,10 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
       if (!res.ok) {
         setAiError(data.detail || 'Erro ao gerar avatar via IA.');
       } else {
-        setAiMsg(`Avatar Sticker Pop-Art (Calado + Falando) gerado via ${data.generated?.provider}!`);
+        const stName = AVATAR_STYLES.find((s) => s.id === avatarStyle)?.label || avatarStyle;
+        setAiMsg(`Avatar ${stName} (4 frames animados: idle + blink + mid + wide) gerado via ${data.generated?.provider}!`);
         onRefreshContacts();
-        setTimeout(() => setAiMsg(''), 5000);
+        setTimeout(() => setAiMsg(''), 6000);
       }
     } catch {
       setAiError('Falha de rede ao gerar avatar.');
@@ -89,13 +123,26 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
     e.preventDefault();
     if (!newName.trim()) return;
     setCreating(true);
+    setAiMsg('');
+    setAiError('');
     try {
       const fd = new FormData();
       fd.append('name', newName.trim());
       fd.append('role', newRole.trim() || 'Participante');
       fd.append('color', newColor);
-      if (newPhoto) fd.append('avatar', newPhoto);
-      await fetch('/api/contacts', { method: 'POST', body: fd });
+      if (newPhoto) {
+        fd.append('avatar', newPhoto);
+        fd.append('stylize', hasAnyByokKey && newStylize ? 'true' : 'false');
+        fd.append('style', avatarStyle);
+      }
+      const res = await fetch('/api/contacts', { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (data.warning) {
+        setAiError(data.warning);
+      } else if (data.generated) {
+        setAiMsg(`Contato criado com Avatar animado (4 frames) via ${data.generated.provider}!`);
+        setTimeout(() => setAiMsg(''), 6000);
+      }
       setNewName('');
       setNewPhoto(null);
       onRefreshContacts();
@@ -154,10 +201,63 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
         <Text fontSize="16px" fontWeight="800" color="#f2f7fb" mb="1">
           👥 Banco de Vozes & Avatares (Plug-and-Play)
         </Text>
-        <Text fontSize="12.5px" color="#8097ac" mb="4">
-          Conectado à sua pasta <code>vozes/</code>. Envie qualquer foto ou par de imagens (<code>Calado</code> / <code>Falando</code>), ou use <code>✨ Gerar IA</code> com sua chave BYOK para criar um Sticker Pop-Art animado automaticamente.
+        <Text fontSize="12.5px" color="#8097ac" mb="3">
+          Conectado à sua pasta <code>vozes/</code>. Os prompts já vêm embutidos: basta conectar sua chave <b>Gemini</b> ou <b>OpenAI</b> abaixo e clicar em <code>✨ Foto → Sticker</code> para gerar automaticamente os <b>4 frames animados</b> (<code>idle</code>, <code>blink</code>, <code>mid</code>, <code>wide</code>) no mesmo traço do seu perfil principal.
         </Text>
 
+        {/* Style Selector + Copy Built-in Prompt (for manual Gemini/ChatGPT web users) */}
+        <Flex align="center" justify="space-between" gap="2.5" flexWrap="wrap" mb="4" p="2.5" borderRadius="12px" bg="#091016" border="1px solid #182734">
+          <Flex align="center" gap="1.5" flexWrap="wrap">
+            <Text fontSize="11px" fontWeight="700" color="#7d95ab" mr="1">
+              ESTILO IA:
+            </Text>
+            {AVATAR_STYLES.map((st) => {
+              const active = avatarStyle === st.id;
+              return (
+                <chakra.button
+                  key={st.id}
+                  type="button"
+                  onClick={() => setAvatarStyle(st.id)}
+                  px="2.5"
+                  py="1"
+                  borderRadius="8px"
+                  fontSize="11px"
+                  fontWeight="700"
+                  cursor="pointer"
+                  bg={active ? 'rgba(192, 132, 252, 0.2)' : '#101a23'}
+                  color={active ? '#e9d5ff' : '#8aa2b8'}
+                  border="1px solid"
+                  borderColor={active ? 'rgba(192, 132, 252, 0.55)' : '#1e3040'}
+                >
+                  {st.label}
+                </chakra.button>
+              );
+            })}
+          </Flex>
+          <chakra.button
+            type="button"
+            onClick={handleCopyPrompt}
+            px="3"
+            py="1"
+            borderRadius="8px"
+            fontSize="11px"
+            fontWeight="700"
+            cursor="pointer"
+            bg={promptCopied ? 'rgba(165, 255, 91, 0.16)' : '#13212c'}
+            color={promptCopied ? 'phosphor' : '#bfd4e6'}
+            border="1px solid"
+            borderColor={promptCopied ? 'phosphor' : '#24394a'}
+            title="Copia o prompt oficial dos 4 frames caso queira gerar grátis no Gemini ou ChatGPT web sem chave de API"
+          >
+            {promptCopied ? '✓ Prompt copiado!' : '📋 Copiar Prompt (Gemini / ChatGPT)'}
+          </chakra.button>
+        </Flex>
+
+        {aiBusyId && (
+          <Text mb="3" fontSize="12px" color="#d8b4fe" fontWeight="700">
+            ⏳ Gerando kit animado de 4 frames (idle + blink + mid + wide)... aguarde ~30–50s
+          </Text>
+        )}
         {aiMsg && (
           <Text mb="3" fontSize="12px" color="phosphor" fontWeight="700">✓ {aiMsg}</Text>
         )}
@@ -262,71 +362,89 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
                 </Box>
               </Flex>
 
-              <Flex gap="1.5">
+              <Flex gap="1.5" align="center">
                 <chakra.label
-                  flex="1"
+                  flex="2"
                   textAlign="center"
                   py="1.5"
-                  px="2"
+                  px="2.5"
                   borderRadius="8px"
-                  bg="#13212c"
-                  border="1px solid #223545"
-                  color="#bfd4e6"
+                  bg={hasAnyByokKey ? 'rgba(192, 132, 252, 0.18)' : '#13212c'}
+                  border="1px solid"
+                  borderColor={hasAnyByokKey ? 'rgba(192, 132, 252, 0.55)' : '#223545'}
+                  color={hasAnyByokKey ? '#e9d5ff' : '#bfd4e6'}
                   fontSize="11px"
-                  fontWeight="600"
-                  cursor="pointer"
+                  fontWeight="700"
+                  cursor={aiBusyId ? 'wait' : 'pointer'}
+                  title={
+                    hasAnyByokKey
+                      ? 'Selecione a foto da pessoa para transformar automaticamente no mesmo estilo Sticker Pop-Art (Calado + Falando)'
+                      : 'Configure uma chave Gemini ou OpenAI abaixo para estilizar automaticamente'
+                  }
                 >
-                  📷 Foto / Calado
+                  {aiBusyId === c.id ? '⏳ Gerando Sticker...' : '✨ Foto → Sticker'}
                   <input
                     type="file"
                     accept="image/*"
+                    disabled={Boolean(aiBusyId)}
                     style={{ display: 'none' }}
-                    onChange={(e) => handleUploadSlot(c.id, 'idle', e.target.files?.[0])}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) handleGenerateAvatarAI(c.id, f);
+                    }}
                   />
                 </chakra.label>
                 <chakra.label
                   flex="1"
                   textAlign="center"
                   py="1.5"
-                  px="2"
+                  px="1.5"
                   borderRadius="8px"
                   bg="#13212c"
                   border="1px solid #223545"
-                  color="#bfd4e6"
-                  fontSize="11px"
+                  color="#9eb5c9"
+                  fontSize="10.5px"
                   fontWeight="600"
                   cursor="pointer"
+                  title="Enviar foto original (sem estilizar)"
+                >
+                  📷 Crua
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: 'none' }}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) handleUploadSlot(c.id, 'idle', f);
+                    }}
+                  />
+                </chakra.label>
+                <chakra.label
+                  flex="1"
+                  textAlign="center"
+                  py="1.5"
+                  px="1.5"
+                  borderRadius="8px"
+                  bg="#13212c"
+                  border="1px solid #223545"
+                  color="#9eb5c9"
+                  fontSize="10.5px"
+                  fontWeight="600"
+                  cursor="pointer"
+                  title="Enviar imagem manual do frame Falando"
                 >
                   🗣️ Falando
                   <input
                     type="file"
                     accept="image/*"
                     style={{ display: 'none' }}
-                    onChange={(e) => handleUploadSlot(c.id, 'wide', e.target.files?.[0])}
-                  />
-                </chakra.label>
-                <chakra.label
-                  flex="1"
-                  textAlign="center"
-                  py="1.5"
-                  px="2"
-                  borderRadius="8px"
-                  bg={hasAnyByokKey ? 'rgba(192, 132, 252, 0.14)' : '#101922'}
-                  border="1px solid"
-                  borderColor={hasAnyByokKey ? 'rgba(192, 132, 252, 0.45)' : '#1e2c38'}
-                  color={hasAnyByokKey ? '#d8b4fe' : '#5e748a'}
-                  fontSize="11px"
-                  fontWeight="700"
-                  cursor={aiBusyId ? 'wait' : 'pointer'}
-                  title={hasAnyByokKey ? 'Envie uma foto real para gerar Sticker Pop-Art animado via sua chave BYOK' : 'Configure uma chave Gemini ou OpenAI abaixo para habilitar'}
-                >
-                  {aiBusyId === c.id ? '⏳ Gerando...' : '✨ Gerar IA'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    disabled={Boolean(aiBusyId)}
-                    style={{ display: 'none' }}
-                    onChange={(e) => handleGenerateAvatarAI(c.id, e.target.files?.[0])}
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) handleUploadSlot(c.id, 'wide', f);
+                    }}
                   />
                 </chakra.label>
               </Flex>
@@ -394,6 +512,25 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
               {newPhoto ? `✓ ${newPhoto.name.slice(0, 14)}` : '📷 Anexar Foto'}
               <input type="file" accept="image/*" style={{ display: 'none' }} onChange={(e) => setNewPhoto(e.target.files?.[0] || null)} />
             </chakra.label>
+            {hasAnyByokKey && (
+              <chakra.button
+                type="button"
+                onClick={() => setNewStylize((v) => !v)}
+                px="3"
+                py="2"
+                borderRadius="9px"
+                fontSize="11.5px"
+                fontWeight="700"
+                cursor="pointer"
+                bg={newStylize ? 'rgba(192, 132, 252, 0.18)' : '#0f1820'}
+                color={newStylize ? '#e9d5ff' : '#7b92a8'}
+                border="1px solid"
+                borderColor={newStylize ? 'rgba(192, 132, 252, 0.5)' : '#223545'}
+                title="Quando ativado, transforma automaticamente a foto anexada no mesmo estilo Sticker Pop-Art (Calado + Falando)"
+              >
+                {newStylize ? '✨ Estilizar Sticker: ON' : '📷 Foto crua'}
+              </chakra.button>
+            )}
             <chakra.button
               type="submit"
               disabled={creating}
@@ -407,7 +544,7 @@ export function ContactsSettingsView({ contacts, settingsData, onRefreshContacts
               border="none"
               cursor="pointer"
             >
-              {creating ? 'Salvando...' : 'Adicionar'}
+              {creating ? (newPhoto && hasAnyByokKey && newStylize ? 'Estilizando...' : 'Salvando...') : 'Adicionar'}
             </chakra.button>
           </Flex>
         </Box>

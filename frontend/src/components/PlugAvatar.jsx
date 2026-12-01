@@ -21,7 +21,7 @@ export function PlugAvatar({
   const accent = contact?.color || '#a5ff5b';
 
   useEffect(() => {
-    if (!avatar.blink || size < 60) return;
+    if (!avatar.blink || size < 48) return;
     let alive = true;
     let t1;
     let t2;
