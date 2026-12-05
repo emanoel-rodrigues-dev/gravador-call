@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   ChakraProvider,
@@ -13,6 +13,8 @@ import {
 import { LiveStudioView } from './views/LiveStudioView';
 import { HistoryView } from './views/HistoryView';
 import { ContactsSettingsView } from './views/ContactsSettingsView';
+
+const SESSIONS_PAGE = 10;
 
 const system = createSystem(
   defaultConfig,
@@ -52,12 +54,17 @@ function GravadorStudioApp() {
   const [contacts, setContacts] = useState([]);
   const [settingsData, setSettingsData] = useState(null);
 
-  const fetchSessions = async () => {
+  const [sessionsTotal, setSessionsTotal] = useState(0);
+  const sessionsLimitRef = useRef(SESSIONS_PAGE);
+
+  const fetchSessions = async (limit) => {
+    if (typeof limit === 'number') sessionsLimitRef.current = limit;
     try {
-      const r = await fetch('/api/sessions');
+      const r = await fetch(`/api/sessions?limit=${sessionsLimitRef.current}`);
       if (r.ok) {
         const d = await r.json();
         setSessions(d.sessions || []);
+        setSessionsTotal(d.total ?? (d.sessions || []).length);
         if (!selectedSession && d.sessions?.length > 0) {
           setSelectedSession(d.sessions[0].id);
         }
@@ -205,7 +212,7 @@ function GravadorStudioApp() {
         <Flex gap="1.5" bg="#080d12" p="1" borderRadius="11px" border="1px solid #182632">
           {[
             { id: 'live', label: '🎙️ Ao Vivo' },
-            { id: 'history', label: `💬 Transcrições (${sessions.length})` },
+            { id: 'history', label: `💬 Transcrições (${sessionsTotal})` },
             { id: 'contacts', label: '👥 Contatos & Configs' },
           ].map((t) => {
             const active = tab === t.id;
@@ -280,6 +287,8 @@ function GravadorStudioApp() {
       {tab === 'history' && (
         <HistoryView
           sessions={sessions}
+          sessionsTotal={sessionsTotal}
+          onLoadMoreSessions={() => fetchSessions(sessionsLimitRef.current + SESSIONS_PAGE)}
           selectedId={selectedSession}
           onSelectId={setSelectedSession}
           contacts={contacts}

@@ -110,6 +110,8 @@ const UNKNOWN_COLORS = ['#c084fc', '#38bdf8', '#fbbf24', '#fb7185', '#14f195', '
 
 export function HistoryView({
   sessions,
+  sessionsTotal = 0,
+  onLoadMoreSessions,
   selectedId,
   onSelectId,
   contacts,
@@ -158,6 +160,8 @@ export function HistoryView({
 
   const [cleaningEcho, setCleaningEcho] = useState(false);
   const [echoMsg, setEchoMsg] = useState('');
+  const [ataBusy, setAtaBusy] = useState(false);
+  const [ataMsg, setAtaMsg] = useState(null);
 
   const audioRef = useRef(null);
 
@@ -176,6 +180,7 @@ export function HistoryView({
     setConfirmDelete(false);
     setShowRetranscribe(false);
     setEchoMsg('');
+    setAtaMsg(null);
     try {
       const r = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
       if (r.ok) setDetail(await r.json());
@@ -345,6 +350,27 @@ export function HistoryView({
       }
     } finally {
       setCleaningEcho(false);
+    }
+  };
+
+  const handleGenerateAta = async () => {
+    const sid = selectedId;
+    if (!sid || ataBusy) return;
+    setAtaBusy(true);
+    setAtaMsg(null);
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/ata`, { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.ok) {
+        setDetail((prev) => (prev && prev.id === sid ? { ...prev, ata_file: data.arquivo } : prev));
+        setAtaMsg({ ok: true, text: `Ata salva em reunioes/${data.arquivo}` });
+      } else {
+        setAtaMsg({ ok: false, text: data.detail || 'Não foi possível gerar a ata.' });
+      }
+    } catch {
+      setAtaMsg({ ok: false, text: 'Sem conexão com o servidor local.' });
+    } finally {
+      setAtaBusy(false);
     }
   };
 
@@ -562,7 +588,7 @@ export function HistoryView({
       >
         <Flex justify="space-between" align="center" mb="3">
           <Text fontSize="12px" fontWeight="800" color="#9ab1c7" letterSpacing="0.06em" fontFamily="ui-monospace, monospace">
-            SUAS GRAVAÇÕES ({sessions.length})
+            SUAS GRAVAÇÕES ({sessionsTotal || sessions.length})
           </Text>
           <chakra.button
             type="button"
@@ -621,6 +647,22 @@ export function HistoryView({
               </chakra.button>
             );
           })}
+          {onLoadMoreSessions && sessions.length < sessionsTotal && (
+            <chakra.button
+              type="button"
+              onClick={onLoadMoreSessions}
+              py="2.5"
+              borderRadius="12px"
+              fontSize="12px"
+              fontWeight="700"
+              bg="#121e28"
+              color="#8aa2b8"
+              border="1px dashed #1e2f3d"
+              cursor="pointer"
+            >
+              Carregar mais ({sessionsTotal - sessions.length} restantes)
+            </chakra.button>
+          )}
         </Flex>
       </Box>
 
@@ -672,6 +714,31 @@ export function HistoryView({
                     >
                       {copied ? '✓ Copiado! Cole na IA' : '📋 Copiar p/ IA (~2k tokens)'}
                     </chakra.button>
+                    <chakra.button
+                      type="button"
+                      onClick={handleGenerateAta}
+                      disabled={ataBusy}
+                      title="Confira os nomes de quem falou antes: a ata usa a transcrição como está"
+                      px="3.5"
+                      py="2"
+                      borderRadius="10px"
+                      fontSize="12px"
+                      fontWeight="800"
+                      cursor={ataBusy ? 'wait' : 'pointer'}
+                      bg="#12202b"
+                      color="phosphor"
+                      border="1px solid"
+                      borderColor="phosphor"
+                      opacity={ataBusy ? 0.7 : 1}
+                    >
+                      {ataBusy ? '⏳ Gerando ata...' : detail?.ata_file ? '📝 Gerar ata de novo' : '📝 Gerar ata (Claude)'}
+                    </chakra.button>
+                    {ataMsg && (
+                      <Text w="100%" fontSize="11px" fontWeight="600" px="1" color={ataMsg.ok ? 'emerald' : '#ff8a8a'}>
+                        {ataMsg.ok ? '✓ ' : '⚠ '}
+                        {ataMsg.text}
+                      </Text>
+                    )}
                     <chakra.a
                       href={`/api/sessions/${encodeURIComponent(selectedId)}/export/md`}
                       px="3"

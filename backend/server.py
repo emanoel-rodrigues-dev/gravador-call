@@ -10,10 +10,12 @@ import signal
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
@@ -37,6 +39,7 @@ GRAVADOR_BIN = ROOT_DIR / "gravador-call"
 SETTINGS_FILE = BACKEND_DIR / "settings.json"
 CONTACTS_FILE = VOZES_DIR / "contacts.json"
 ENV_FILE = ROOT_DIR / ".env"
+REUNIOES_DIR = ROOT_DIR / "reunioes"
 
 GRAVACOES_DIR.mkdir(parents=True, exist_ok=True)
 AVATARS_DIR.mkdir(parents=True, exist_ok=True)
@@ -66,6 +69,9 @@ STATE = {
     "active_language": "pt",
 }
 STATE_LOCK = threading.Lock()
+ATA_LOCK = threading.Lock()
+ATA_EM_ANDAMENTO: set[str] = set()
+INDICE_LOCK = threading.Lock()
 
 AVAILABLE_MODELS = [
     {
@@ -657,18 +663,23 @@ def api_reassign_segment(session_name: str, req: ReassignSegmentReq):
 
 
 @app.get("/api/sessions")
-def api_sessions():
+def api_sessions(offset: int = 0, limit: Optional[int] = None):
     items = []
     if not GRAVACOES_DIR.exists():
-        return {"sessions": []}
+        return {"sessions": [], "total": 0}
 
-    for d in sorted(GRAVACOES_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if not d.is_dir() or d.name.startswith("."):
-            continue
-        has_audio = any((d / f).exists() for f in ("call_completa.m4a", "apenas_voce.m4a", "apenas_participantes.m4a"))
-        if not has_audio:
-            continue
+    dirs = [
+        d
+        for d in sorted(GRAVACOES_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        if d.is_dir()
+        and not d.name.startswith(".")
+        and any((d / f).exists() for f in ("call_completa.m4a", "apenas_voce.m4a", "apenas_participantes.m4a"))
+    ]
+    total = len(dirs)
+    offset = max(0, offset)
+    page = dirs[offset:] if limit is None else dirs[offset : offset + max(0, limit)]
 
+    for d in page:
         tr_file = d / "transcricao.json"
         tr_meta = None
         if tr_file.exists():
@@ -696,7 +707,7 @@ def api_sessions():
                 "meta": tr_meta,
             }
         )
-    return {"sessions": items}
+    return {"sessions": items, "total": total}
 
 
 @app.get("/api/sessions/{session_name}")
@@ -728,7 +739,20 @@ def api_session_detail(session_name: str):
         "preferred_audio_url": f"/api/audio/{session_name}/{preferred_audio}?t={int((sdir / preferred_audio).stat().st_mtime)}" if preferred_audio else None,
         "has_txt": (sdir / "transcricao.txt").exists(),
         "has_md": (sdir / "transcricao.md").exists(),
+        "ata_file": _ata_file(sdir),
     }
+
+
+def _ata_file(sdir: Path) -> Optional[str]:
+    try:
+        nome = json.loads((sdir / "ata.json").read_text(encoding="utf-8")).get("arquivo")
+    except Exception:
+        return None
+    if not nome:
+        return None
+    raiz = REUNIOES_DIR.resolve()
+    alvo = (REUNIOES_DIR / nome).resolve()
+    return nome if alvo.is_relative_to(raiz) and alvo.is_file() else None
 
 
 @app.delete("/api/sessions/{session_name}")
@@ -779,6 +803,218 @@ def api_export(session_name: str, fmt: str):
     if not fpath.exists():
         raise HTTPException(status_code=404, detail="Transcrição ainda não gerada.")
     return FileResponse(fpath, filename=f"{session_name}_{fname}", media_type="text/plain; charset=utf-8")
+
+
+ATA_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "titulo": {"type": "string"},
+        "cliente": {"type": "string"},
+        "participantes": {"type": "array", "items": {"type": "string"}},
+        "resumo_curto": {"type": "string"},
+        "corpo_markdown": {"type": "string"},
+    },
+    "required": ["titulo", "cliente", "participantes", "resumo_curto", "corpo_markdown"],
+}
+SEM_PROJETO = "_sem_projeto"
+INDICE_NOME = "INDICE_REUNIOES.md"
+
+
+def list_projects() -> list[str]:
+    if not REUNIOES_DIR.is_dir():
+        return []
+    return sorted(p.name for p in REUNIOES_DIR.iterdir() if p.is_dir() and not p.name.startswith((".", "_")))
+
+
+def ata_schema(projetos: list[str]) -> dict:
+    schema = json.loads(json.dumps(ATA_SCHEMA))
+    if projetos:
+        schema["properties"]["projeto"] = {"type": "string", "enum": projetos + [SEM_PROJETO]}
+        schema["required"].append("projeto")
+    return schema
+
+
+def find_claude_cli() -> Optional[str]:
+    custom = os.environ.get("GRAVADOR_CLAUDE_BIN", "").strip()
+    if custom and Path(custom).is_file():
+        return custom
+    found = shutil.which("claude")
+    if found:
+        return found
+    local = Path.home() / ".local" / "bin" / "claude"
+    return str(local) if local.is_file() else None
+
+
+def build_ata_prompt(transcript: dict, self_name: str, projetos: list[str]) -> str:
+    if transcript.get("mode") == "ingles":
+        tarefa = (
+            "Analise esta transcrição da minha aula de inglês e gere: 1) Resumo do que foi ensinado e dever de casa; "
+            "2) Tabela de erros de gramática (Como falei ❌ vs Forma correta ✅); 3) Vocabulário e treinos práticos."
+        )
+    else:
+        tarefa = (
+            "Analise esta transcrição de reunião e gere uma Ata Executiva com as seções "
+            "## Resumo Executivo e Regras de Negócio, ## Decisões e ## Tarefas. "
+            f"Em Tarefas, separe o que é meu ({self_name}) do que é de cada participante e, em cada tarefa, "
+            "informe responsável, prazo (ou \"sem prazo\") e o [timestamp] do trecho onde foi combinada. "
+            "Em cada decisão, cite o [timestamp]. Se não der para saber o responsável, escreva \"não identificado\"; "
+            "não invente o que não foi dito."
+        )
+    regras = (
+        "Responda em português do Brasil. Preencha: titulo (curto, sem data), cliente (empresa ou projeto "
+        "principal citado, ou \"não identificado\"), participantes (nomes como aparecem na transcrição), "
+        "resumo_curto (1 ou 2 frases para o índice de reuniões) e "
+        "corpo_markdown (só as seções, sem título nem cabeçalho)."
+    )
+    if projetos:
+        regras += (
+            f" Preencha também projeto, escolhendo um destes: {', '.join(projetos)}. Se a reunião tratar de mais "
+            f"de um, escolha o principal; se não der para saber, use {SEM_PROJETO}."
+        )
+    body = "\n".join(f"[{s.get('timestamp', '')}] {s.get('speaker', '')}: {s.get('text', '')}" for s in transcript.get("segments", []))
+    return f"{tarefa}\n\n{regras}\n\nTranscrição:\n{body}\n"
+
+
+def slugify(text: str) -> str:
+    import re
+    import unicodedata
+
+    norm = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii").lower()
+    return re.sub(r"[^a-z0-9]+", "_", norm).strip("_")[:60] or "sem_titulo"
+
+
+def _celula(texto: str) -> str:
+    return " ".join(str(texto).split()).replace("|", "/")
+
+
+def update_index(linha: str, rel_anterior: Optional[str]) -> None:
+    """Acrescenta a linha da ata no índice; ao gerar a ata de novo, troca a linha da ata anterior."""
+    indice = REUNIOES_DIR / INDICE_NOME
+    cabecalho = (
+        "# Índice de reuniões\n\n"
+        "| Data | Projeto / Assunto | Participantes | Resumo | Arquivo da Ata |\n"
+        "| :--- | :--- | :--- | :--- | :--- |\n"
+    )
+    with INDICE_LOCK:
+        linhas = indice.read_text(encoding="utf-8").splitlines() if indice.exists() else cabecalho.splitlines()
+        alvo = f"]({quote(rel_anterior)})" if rel_anterior else None
+        pos = next((i for i, l in enumerate(linhas) if alvo and l.startswith("|") and alvo in l), None)
+        if pos is not None:
+            linhas[pos] = linha
+        else:
+            ultima = max((i for i, l in enumerate(linhas) if l.startswith("|")), default=None)
+            if ultima is None:
+                linhas += [""] + cabecalho.splitlines()
+                ultima = len(linhas) - 1
+            linhas.insert(ultima + 1, linha)
+        indice.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+
+
+def render_ata(session_name: str, transcript: dict, ata: dict) -> tuple[str, str, str, str]:
+    stamp = session_name.removeprefix("call_")
+    data_iso = stamp[:10] if len(stamp) >= 10 else time.strftime("%Y-%m-%d")
+    hora = stamp[11:16].replace("-", ":") if len(stamp) >= 16 else ""
+    y, m, d = (data_iso.split("-") + ["", "", ""])[:3]
+    dur = int(transcript.get("audio_duration_sec") or 0)
+    tipo = "aula_ingles" if transcript.get("mode") == "ingles" else "reuniao"
+    cabecalho = "📚 Aula de Inglês" if tipo == "aula_ingles" else "📋 Ata de Reunião"
+    titulo = ata["titulo"].strip()
+    participantes = ", ".join(p.strip() for p in ata.get("participantes", []) if p.strip()) or "não identificado"
+
+    md = (
+        f"# {cabecalho} — {titulo}\n\n"
+        f"- **Cliente/Projeto:** {ata['cliente'].strip()}\n"
+        f"- **Data:** {d}/{m}/{y}{f' ({hora})' if hora else ''}\n"
+        f"- **Duração:** {dur // 60}m{dur % 60:02d}s\n"
+        f"- **Gravação:** `{session_name}`\n"
+        f"- **Participantes:** {participantes}\n\n"
+        "---\n\n"
+        f"{ata['corpo_markdown'].strip()}\n"
+    )
+    nome = f"{data_iso}_{tipo}_{slugify(titulo)}.md"
+    return nome, md, f"{d}/{m}/{y}", participantes
+
+
+@app.post("/api/sessions/{session_name}/ata")
+def api_generate_ata(session_name: str):
+    """Gera a ata com o `claude` do próprio usuário (Claude Code) e salva em reunioes/."""
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not sdir.is_dir():
+        raise HTTPException(status_code=404, detail="Sessão não encontrada.")
+    tr_file = sdir / "transcricao.json"
+    if not tr_file.exists():
+        raise HTTPException(status_code=400, detail="Transcreva a gravação antes de gerar a ata.")
+
+    claude_bin = find_claude_cli()
+    if not claude_bin:
+        raise HTTPException(
+            status_code=501,
+            detail="Claude Code (comando `claude`) não encontrado. Instale e faça login, ou use o botão Copiar p/ IA.",
+        )
+
+    with ATA_LOCK:
+        if session_name in ATA_EM_ANDAMENTO:
+            raise HTTPException(status_code=409, detail="A ata desta gravação já está sendo gerada.")
+        ATA_EM_ANDAMENTO.add(session_name)
+
+    try:
+        transcript = json.loads(tr_file.read_text(encoding="utf-8"))
+        if not transcript.get("segments"):
+            raise HTTPException(status_code=400, detail="A transcrição está vazia.")
+        self_name = get_self_contact(bootstrap_contacts()).get("name") or "Você"
+        projetos = list_projects()
+        prompt = build_ata_prompt(transcript, self_name, projetos)
+
+        cmd = [
+            claude_bin, "-p",
+            "--model", os.environ.get("GRAVADOR_CLAUDE_MODEL", "sonnet"),
+            "--output-format", "json",
+            "--json-schema", json.dumps(ata_schema(projetos)),
+            "--tools", "",
+            "--strict-mcp-config",
+            "--settings", json.dumps({"disableAllHooks": True}),
+            "--no-session-persistence",
+        ]
+        workdir = Path(tempfile.gettempdir()) / "gravador-ata"
+        workdir.mkdir(exist_ok=True)
+        try:
+            proc = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=600, cwd=workdir)
+        except subprocess.TimeoutExpired:
+            raise HTTPException(status_code=504, detail="O Claude demorou mais de 10 minutos. Tente de novo.")
+
+        try:
+            out = json.loads(proc.stdout)
+        except json.JSONDecodeError:
+            out = {}
+        ata = out.get("structured_output")
+        if proc.returncode != 0 or out.get("is_error") or not isinstance(ata, dict):
+            motivo = (out.get("result") or proc.stderr or proc.stdout or "sem detalhes").strip()[:300]
+            raise HTTPException(status_code=502, detail=f"O Claude não gerou a ata: {motivo}")
+
+        nome, md, data_br, participantes = render_ata(session_name, transcript, ata)
+        projeto = ata.get("projeto") if ata.get("projeto") in projetos else (SEM_PROJETO if projetos else "")
+        pasta = REUNIOES_DIR / projeto if projeto else REUNIOES_DIR
+        pasta.mkdir(parents=True, exist_ok=True)
+        destino = pasta / nome
+        n = 2
+        while destino.exists():
+            destino = pasta / f"{Path(nome).stem}_{n}.md"
+            n += 1
+        destino.write_text(md, encoding="utf-8")
+        rel = destino.relative_to(REUNIOES_DIR).as_posix()
+        rel_anterior = _ata_file(sdir)
+        (sdir / "ata.json").write_text(json.dumps({"arquivo": rel}, ensure_ascii=False), encoding="utf-8")
+
+        assunto = f"**{projeto}** — {ata['titulo']}" if projeto and projeto != SEM_PROJETO else ata["titulo"]
+        linha = (
+            f"| {data_br} | {_celula(assunto)} | {_celula(participantes)} | {_celula(ata.get('resumo_curto', ''))} "
+            f"| [{destino.name}]({quote(rel)}) |"
+        )
+        update_index(linha, rel_anterior)
+        return {"ok": True, "arquivo": rel}
+    finally:
+        with ATA_LOCK:
+            ATA_EM_ANDAMENTO.discard(session_name)
 
 
 @app.get("/api/audio/{session_name}/{filename}")
