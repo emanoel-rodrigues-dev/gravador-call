@@ -64,14 +64,19 @@ cd "$ROOT_DIR"
 SDK_FLAGS=()
 if ! swiftc -parse-as-library -O Sources/GravadorCall.swift \
     -framework ScreenCaptureKit -framework AVFoundation -framework CoreMedia \
-    -framework CoreAudio -framework AppKit -o gravador-call 2>/dev/null; then
-  ALT_SDK="$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX*.sdk 2>/dev/null | grep -v 'MacOSX\.sdk$' | sort -V | head -n 1 || true)"
-  if [[ -n "$ALT_SDK" ]]; then
-    SDK_FLAGS=(-sdk "$ALT_SDK")
+    -framework CoreAudio -framework QuartzCore -framework AppKit -o gravador-call 2>/dev/null; then
+  for cand in $(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX*.sdk 2>/dev/null | grep -v 'MacOSX\.sdk$' | sort -Vr); do
+    if swiftc -sdk "$cand" -parse-as-library -O Sources/GravadorCall.swift \
+        -framework ScreenCaptureKit -framework AVFoundation -framework CoreMedia \
+        -framework CoreAudio -framework QuartzCore -framework AppKit -o gravador-call 2>/dev/null; then
+      SDK_FLAGS=(-sdk "$cand")
+      break
+    fi
+  done
+  if [[ ${#SDK_FLAGS[@]} -eq 0 ]]; then
+    echo "❌ Falha ao compilar gravador-call com os SDKs instalados."
+    exit 1
   fi
-  swiftc "${SDK_FLAGS[@]}" -parse-as-library -O Sources/GravadorCall.swift \
-    -framework ScreenCaptureKit -framework AVFoundation -framework CoreMedia \
-    -framework CoreAudio -framework AppKit -o gravador-call
 fi
 
 # 5. Compila o aplicativo nativo macOS (Gravador Call Studio.app — zero Electron, ~90 KB)

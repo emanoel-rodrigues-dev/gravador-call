@@ -157,31 +157,42 @@ def cancel_acoustic_echo(
     - Pico de RAM constante (~120–180 MB mesmo em reuniões de 2 horas!).
     - Reajusta o filtro por bloco, acompanhando drift de clock e movimento do laptop.
     """
-    n = min(len(mic_audio), len(sys_audio))
+    len_m = len(mic_audio)
+    len_s = len(sys_audio)
+    n = min(len_m, len_s)
     mic = mic_audio[:n].astype(np.float32)
     sys_a = sys_audio[:n].astype(np.float32)
 
     bleed, lag, corr = detect_speaker_bleed(mic, sys_a, sr=sr)
     if not bleed and not force:
-        return mic, sys_a, {
-            "bleed_detected": False,
-            "corr": float(corr),
-            "lag_ms": round(lag * 1000.0 / sr, 1),
-            "erle_db": 0.0,
-        }
+        return (
+            mic_audio.astype(np.float32, copy=False),
+            sys_audio.astype(np.float32, copy=False),
+            {
+                "bleed_detected": False,
+                "corr": float(corr),
+                "lag_ms": round(lag * 1000.0 / sr, 1),
+                "erle_db": 0.0,
+            },
+        )
 
-    # Alinha sinal de referência (sys) com o eco dentro do mic
-    sys_aligned = np.zeros_like(sys_a)
+    # Alinha sinal de referência completo (preserva cauda se um canal durou mais que o outro!)
+    sys_full_src = sys_audio.astype(np.float32, copy=False)
+    sys_aligned_full = np.zeros(len_s, dtype=np.float32)
     if lag >= 0:
-        if lag < n:
-            sys_aligned[lag:] = sys_a[: n - lag]
+        if lag < len_s:
+            sys_aligned_full[lag:] = sys_full_src[: len_s - lag]
     else:
-        if -lag < n:
-            sys_aligned[: n + lag] = sys_a[-lag:]
+        if -lag < len_s:
+            sys_aligned_full[: len_s + lag] = sys_full_src[-lag:]
+
+    sys_aligned = sys_aligned_full[:n]
 
     chunk_len = int(45.0 * sr)
     fade_len = int(0.15 * sr)
-    mic_clean = np.zeros(n, dtype=np.float32)
+    mic_clean = np.zeros(len_m, dtype=np.float32)
+    if len_m > n:
+        mic_clean[n:] = mic_audio[n:].astype(np.float32)
 
     eb_sum = 0.0
     ea_sum = 0.0
@@ -205,7 +216,7 @@ def cancel_acoustic_echo(
 
     erle_db = round(float(10.0 * np.log10((eb_sum + 1e-10) / (ea_sum + 1e-10))), 1) if eb_cnt > 0 else 0.0
 
-    return mic_clean, sys_aligned, {
+    return mic_clean, sys_aligned_full, {
         "bleed_detected": True,
         "corr": float(corr),
         "lag_ms": round(lag * 1000.0 / sr, 1),
@@ -215,9 +226,15 @@ def cancel_acoustic_echo(
 
 def save_clean_mix_m4a(mic_clean: np.ndarray, sys_aligned: np.ndarray, dst_m4a: Path, sr: int = 16000) -> bool:
     """Combina mic_clean + sys_aligned perfeitamente sincronizados (ZERO eco/duplicação!) em call_limpa.m4a."""
-    n = min(len(mic_clean), len(sys_aligned))
-    mix = mic_clean[:n] + sys_aligned[:n]
-    peak = float(np.max(np.abs(mix))) if n > 0 else 0.0
+    n_max = max(len(mic_clean), len(sys_aligned))
+    if n_max == 0:
+        return False
+    mix = np.zeros(n_max, dtype=np.float32)
+    if len(mic_clean) > 0:
+        mix[: len(mic_clean)] += mic_clean
+    if len(sys_aligned) > 0:
+        mix[: len(sys_aligned)] += sys_aligned
+    peak = float(np.max(np.abs(mix)))
     if peak > 0.95:
         mix = mix * (0.95 / peak)
     pcm = np.clip(mix * 32767.0, -32768, 32767).astype(np.int16)
