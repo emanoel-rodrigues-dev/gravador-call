@@ -8,6 +8,9 @@ vozes/
 reunioes/
 .agents/
 
+# Scripts locais chamados pelo app (ex.: hooks/ata-pronta)
+hooks/
+
 # Modelos pesados baixados localmente (install.sh baixa automaticamente)
 backend/models/*.onnx
 *.onnx

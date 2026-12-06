@@ -107,6 +107,9 @@ O arquivo [`.gitignore`](.gitignore) protege automaticamente:
 - `gravacoes/` (suas gravações e transcrições)
 - `vozes/` (amostras de voz e avatares da sua equipe)
 - `reunioes/` (suas atas)
+- `hooks/` (scripts locais seus)
+
+**Aviso de ata pronta (opcional):** se existir um executável em `hooks/ata-pronta`, o app o chama quando uma ata é gerada, com um JSON no stdin (`projeto`, `titulo`, `data`, `resumo_curto`, `arquivo`). Use para mandar uma notificação para onde quiser.
 
 ---
 

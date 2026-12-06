@@ -6,6 +6,7 @@ Zero tokens para transcrever, 100% local, pronto para Open Source (BYOK opcional
 import asyncio
 import json
 import os
+import re
 import signal
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote
@@ -39,6 +41,7 @@ GRAVADOR_BIN = ROOT_DIR / "gravador-call"
 SETTINGS_FILE = BACKEND_DIR / "settings.json"
 CONTACTS_FILE = VOZES_DIR / "contacts.json"
 ENV_FILE = ROOT_DIR / ".env"
+HOOK_ATA_PRONTA = ROOT_DIR / "hooks" / "ata-pronta"
 REUNIOES_DIR = ROOT_DIR / "reunioes"
 
 GRAVACOES_DIR.mkdir(parents=True, exist_ok=True)
@@ -72,6 +75,7 @@ STATE_LOCK = threading.Lock()
 ATA_LOCK = threading.Lock()
 ATA_EM_ANDAMENTO: set[str] = set()
 INDICE_LOCK = threading.Lock()
+TAREFAS_LOCK = threading.Lock()
 
 AVAILABLE_MODELS = [
     {
@@ -740,7 +744,15 @@ def api_session_detail(session_name: str):
         "has_txt": (sdir / "transcricao.txt").exists(),
         "has_md": (sdir / "transcricao.md").exists(),
         "ata_file": _ata_file(sdir),
+        "ata_tarefas": _ata_tarefas(sdir),
     }
+
+
+def _ata_tarefas(sdir: Path) -> Optional[list[dict]]:
+    try:
+        return json.loads((sdir / "ata.json").read_text(encoding="utf-8")).get("tarefas")
+    except (OSError, json.JSONDecodeError):
+        return None
 
 
 def _ata_file(sdir: Path) -> Optional[str]:
@@ -813,9 +825,27 @@ ATA_SCHEMA = {
         "participantes": {"type": "array", "items": {"type": "string"}},
         "resumo_curto": {"type": "string"},
         "corpo_markdown": {"type": "string"},
+        "tarefas": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "descricao": {"type": "string"},
+                    "responsavel": {"type": "string"},
+                    "prazo": {"type": "string"},
+                    "minuto": {"type": "string"},
+                    "trecho": {"type": "string"},
+                },
+                "required": ["descricao", "responsavel", "prazo", "minuto", "trecho"],
+            },
+        },
     },
-    "required": ["titulo", "cliente", "participantes", "resumo_curto", "corpo_markdown"],
+    "required": ["titulo", "cliente", "participantes", "resumo_curto", "corpo_markdown", "tarefas"],
 }
+NAO_IDENTIFICADO = "não identificado"
+SEM_PRAZO = "sem prazo"
+TAREFAS_INICIO = "<!-- tarefas:inicio -->"
+TAREFAS_FIM = "<!-- tarefas:fim -->"
 SEM_PROJETO = "_sem_projeto"
 INDICE_NOME = "INDICE_REUNIOES.md"
 
@@ -849,16 +879,22 @@ def build_ata_prompt(transcript: dict, self_name: str, projetos: list[str]) -> s
     if transcript.get("mode") == "ingles":
         tarefa = (
             "Analise esta transcrição da minha aula de inglês e gere: 1) Resumo do que foi ensinado e dever de casa; "
-            "2) Tabela de erros de gramática (Como falei ❌ vs Forma correta ✅); 3) Vocabulário e treinos práticos."
+            "2) Tabela de erros de gramática (Como falei ❌ vs Forma correta ✅); 3) Vocabulário e treinos práticos. "
+            "Deixe tarefas como lista vazia."
         )
     else:
         tarefa = (
             "Analise esta transcrição de reunião e gere uma Ata Executiva com as seções "
-            "## Resumo Executivo e Regras de Negócio, ## Decisões e ## Tarefas. "
-            f"Em Tarefas, separe o que é meu ({self_name}) do que é de cada participante e, em cada tarefa, "
-            "informe responsável, prazo (ou \"sem prazo\") e o [timestamp] do trecho onde foi combinada. "
-            "Em cada decisão, cite o [timestamp]. Se não der para saber o responsável, escreva \"não identificado\"; "
-            "não invente o que não foi dito."
+            "## Resumo Executivo e Regras de Negócio e ## Decisões. Em cada decisão, cite o [timestamp]. "
+            "Não escreva seção de tarefas no corpo_markdown: as tarefas vão só no campo tarefas, como sugestões "
+            "que eu vou confirmar depois. Em tarefas, liste cada ação combinada ou pedida na reunião com: "
+            "descricao (curta, no infinitivo); "
+            f"responsavel (só quando a fala diz claramente quem vai fazer, com o nome como aparece na transcrição; "
+            f"eu sou {self_name}; se não estiver claro, \"{NAO_IDENTIFICADO}\"); "
+            f"prazo (só se foi dito, senão \"{SEM_PRAZO}\"); "
+            "minuto (o timestamp da fala onde a tarefa aparece, no formato mm:ss, sem colchetes); "
+            "trecho (cópia literal de uma parte dessa fala, até 200 caracteres, sem corrigir nem resumir). "
+            "Não invente o que não foi dito."
         )
     regras = (
         "Responda em português do Brasil. Preencha: titulo (curto, sem data), cliente (empresa ou projeto "
@@ -887,6 +923,20 @@ def _celula(texto: str) -> str:
     return " ".join(str(texto).split()).replace("|", "/")
 
 
+def notify_ata_pronta(info: dict) -> None:
+    if not os.access(HOOK_ATA_PRONTA, os.X_OK):
+        return
+
+    def run():
+        try:
+            subprocess.run([str(HOOK_ATA_PRONTA)], input=json.dumps(info, ensure_ascii=False), text=True,
+                           capture_output=True, timeout=60)
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+    threading.Thread(target=run, daemon=True).start()
+
+
 def update_index(linha: str, rel_anterior: Optional[str]) -> None:
     """Acrescenta a linha da ata no índice; ao gerar a ata de novo, troca a linha da ata anterior."""
     indice = REUNIOES_DIR / INDICE_NOME
@@ -910,7 +960,101 @@ def update_index(linha: str, rel_anterior: Optional[str]) -> None:
         indice.write_text("\n".join(linhas) + "\n", encoding="utf-8")
 
 
-def render_ata(session_name: str, transcript: dict, ata: dict) -> tuple[str, str, str, str]:
+def _linha(texto) -> str:
+    return " ".join(str(texto or "").split())
+
+
+def _normaliza(texto: str) -> str:
+    texto = "".join(c for c in unicodedata.normalize("NFKD", texto.lower()) if not unicodedata.combining(c))
+    return " ".join(re.sub(r"[^\w\s]", " ", texto).split())
+
+
+def _segundos(minuto: str) -> Optional[float]:
+    partes = minuto.strip("[] ").split(":")
+    if not 2 <= len(partes) <= 3 or not all(p.isdigit() for p in partes):
+        return None
+    total = 0
+    for p in partes:
+        total = total * 60 + int(p)
+    return float(total)
+
+
+def trecho_confere(transcript: dict, minuto: str, trecho: str) -> bool:
+    """O trecho citado pelo Claude existe na transcrição, perto do minuto informado?"""
+    pedacos = [p for p in (_normaliza(x) for x in re.split(r"\.\.\.|…", trecho)) if p]
+    if not pedacos:
+        return False
+    t = _segundos(minuto)
+    segs = [s for s in transcript.get("segments", []) if t is None or abs(float(s.get("start") or 0) - t) <= 90]
+    texto = _normaliza(" ".join(s.get("text", "") for s in segs))
+    return all(p in texto for p in pedacos)
+
+
+def preparar_tarefas(transcript: dict, ata: dict) -> list[dict]:
+    tarefas = []
+    for t in ata.get("tarefas") or []:
+        descricao = _linha(t.get("descricao"))
+        if not descricao:
+            continue
+        minuto = _linha(t.get("minuto")).strip("[]")
+        trecho = _linha(t.get("trecho"))
+        tarefas.append({
+            "id": len(tarefas) + 1,
+            "descricao": descricao,
+            "responsavel": _linha(t.get("responsavel")) or NAO_IDENTIFICADO,
+            "prazo": _linha(t.get("prazo")) or SEM_PRAZO,
+            "minuto": minuto,
+            "trecho": trecho,
+            "trecho_ok": trecho_confere(transcript, minuto, trecho),
+            "status": "sugerida",
+        })
+    return tarefas
+
+
+def _tarefa_md(n: int, t: dict) -> str:
+    minuto = f" · [{t['minuto']}]" if t.get("minuto") else ""
+    linha = f"{n}. **{t['descricao']}** · responsável: {t['responsavel']} · prazo: {t['prazo']}{minuto}"
+    if t.get("trecho"):
+        aviso = "" if t.get("trecho_ok") else " ⚠ _trecho não encontrado na transcrição_"
+        linha += f"\n   > \"{t['trecho']}\"{aviso}"
+    return linha
+
+
+def render_tarefas_md(tarefas: list[dict]) -> str:
+    """Seção de tarefas da ata: as confirmadas na tela e as sugestões do Claude ainda sem confirmação."""
+    confirmadas = [t for t in tarefas if t.get("status") == "confirmada"]
+    sugeridas = [t for t in tarefas if t.get("status") == "sugerida"]
+    partes = [TAREFAS_INICIO]
+    if confirmadas:
+        partes += ["## Tarefas confirmadas", "", *(_tarefa_md(n, t) for n, t in enumerate(confirmadas, 1)), ""]
+    if sugeridas or not confirmadas:
+        partes += ["## Tarefas a confirmar", ""]
+        if sugeridas:
+            partes += [
+                "_Sugestões do Claude a partir da transcrição, ainda não confirmadas. "
+                "Confirme, corrija ou descarte cada uma na tela do Gravador._",
+                "",
+                *(_tarefa_md(n, t) for n, t in enumerate(sugeridas, 1)),
+                "",
+            ]
+        else:
+            partes += ["_Todas as sugestões foram descartadas._" if tarefas else "_Nenhuma tarefa sugerida._", ""]
+    partes.append(TAREFAS_FIM)
+    return "\n".join(partes) + "\n"
+
+
+def atualizar_secao_tarefas(arquivo: Path, tarefas: list[dict]) -> None:
+    md = arquivo.read_text(encoding="utf-8")
+    bloco = render_tarefas_md(tarefas).rstrip("\n")
+    ini, fim = md.find(TAREFAS_INICIO), md.find(TAREFAS_FIM)
+    if ini != -1 and fim > ini:
+        md = md[:ini] + bloco + md[fim + len(TAREFAS_FIM):]
+    else:
+        md = md.rstrip("\n") + "\n\n" + bloco + "\n"
+    arquivo.write_text(md, encoding="utf-8")
+
+
+def render_ata(session_name: str, transcript: dict, ata: dict, tarefas: list[dict]) -> tuple[str, str, str, str]:
     stamp = session_name.removeprefix("call_")
     data_iso = stamp[:10] if len(stamp) >= 10 else time.strftime("%Y-%m-%d")
     hora = stamp[11:16].replace("-", ":") if len(stamp) >= 16 else ""
@@ -931,6 +1075,8 @@ def render_ata(session_name: str, transcript: dict, ata: dict) -> tuple[str, str
         "---\n\n"
         f"{ata['corpo_markdown'].strip()}\n"
     )
+    if tipo == "reuniao":
+        md += "\n" + render_tarefas_md(tarefas)
     nome = f"{data_iso}_{tipo}_{slugify(titulo)}.md"
     return nome, md, f"{d}/{m}/{y}", participantes
 
@@ -991,7 +1137,8 @@ def api_generate_ata(session_name: str):
             motivo = (out.get("result") or proc.stderr or proc.stdout or "sem detalhes").strip()[:300]
             raise HTTPException(status_code=502, detail=f"O Claude não gerou a ata: {motivo}")
 
-        nome, md, data_br, participantes = render_ata(session_name, transcript, ata)
+        tarefas = preparar_tarefas(transcript, ata) if transcript.get("mode") != "ingles" else []
+        nome, md, data_br, participantes = render_ata(session_name, transcript, ata, tarefas)
         projeto = ata.get("projeto") if ata.get("projeto") in projetos else (SEM_PROJETO if projetos else "")
         pasta = REUNIOES_DIR / projeto if projeto else REUNIOES_DIR
         pasta.mkdir(parents=True, exist_ok=True)
@@ -1003,7 +1150,10 @@ def api_generate_ata(session_name: str):
         destino.write_text(md, encoding="utf-8")
         rel = destino.relative_to(REUNIOES_DIR).as_posix()
         rel_anterior = _ata_file(sdir)
-        (sdir / "ata.json").write_text(json.dumps({"arquivo": rel}, ensure_ascii=False), encoding="utf-8")
+        with TAREFAS_LOCK:
+            (sdir / "ata.json").write_text(
+                json.dumps({"arquivo": rel, "tarefas": tarefas}, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
 
         assunto = f"**{projeto}** — {ata['titulo']}" if projeto and projeto != SEM_PROJETO else ata["titulo"]
         linha = (
@@ -1011,10 +1161,72 @@ def api_generate_ata(session_name: str):
             f"| [{destino.name}]({quote(rel)}) |"
         )
         update_index(linha, rel_anterior)
-        return {"ok": True, "arquivo": rel}
+        notify_ata_pronta({
+            "projeto": projeto if projeto != SEM_PROJETO else "",
+            "titulo": ata["titulo"],
+            "data": data_br,
+            "resumo_curto": ata.get("resumo_curto", ""),
+            "arquivo": str(destino),
+        })
+        return {"ok": True, "arquivo": rel, "tarefas": tarefas}
     finally:
         with ATA_LOCK:
             ATA_EM_ANDAMENTO.discard(session_name)
+
+
+class TarefaReq(BaseModel):
+    acao: str
+    descricao: Optional[str] = None
+    responsavel: Optional[str] = None
+    prazo: Optional[str] = None
+
+
+@app.patch("/api/sessions/{session_name}/ata/tarefas/{tarefa_id}")
+def api_update_tarefa(session_name: str, tarefa_id: int, req: TarefaReq):
+    """Confirma (com ou sem correção), descarta ou volta para sugestão uma tarefa da ata."""
+    sdir = (GRAVACOES_DIR / session_name).resolve()
+    if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not sdir.is_dir():
+        raise HTTPException(status_code=404, detail="Sessão não encontrada.")
+    if req.acao not in {"confirmar", "descartar", "reabrir"}:
+        raise HTTPException(status_code=400, detail="Ação inválida.")
+    with ATA_LOCK:
+        if session_name in ATA_EM_ANDAMENTO:
+            raise HTTPException(status_code=409, detail="A ata desta gravação está sendo gerada de novo.")
+
+    with TAREFAS_LOCK:
+        ata_json = sdir / "ata.json"
+        try:
+            info = json.loads(ata_json.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            raise HTTPException(status_code=404, detail="Gere a ata antes.")
+        tarefas = info.get("tarefas") or []
+        tarefa = next((t for t in tarefas if t.get("id") == tarefa_id), None)
+        if tarefa is None:
+            raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+
+        if req.acao == "confirmar":
+            novos = {}
+            if req.descricao is not None:
+                novos["descricao"] = _linha(req.descricao)
+                if not novos["descricao"]:
+                    raise HTTPException(status_code=400, detail="A descrição não pode ficar vazia.")
+            if req.responsavel is not None:
+                novos["responsavel"] = _linha(req.responsavel) or NAO_IDENTIFICADO
+            if req.prazo is not None:
+                novos["prazo"] = _linha(req.prazo) or SEM_PRAZO
+            mudou = {k: v for k, v in novos.items() if v != tarefa.get(k)}
+            if mudou and "sugerido" not in tarefa:
+                tarefa["sugerido"] = {k: tarefa.get(k) for k in ("descricao", "responsavel", "prazo")}
+            tarefa.update(mudou)
+            tarefa["status"] = "confirmada"
+        else:
+            tarefa["status"] = "descartada" if req.acao == "descartar" else "sugerida"
+
+        rel = _ata_file(sdir)
+        if rel:
+            atualizar_secao_tarefas(REUNIOES_DIR / rel, tarefas)
+        ata_json.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    return {"ok": True, "tarefas": tarefas, "md_atualizado": bool(rel)}
 
 
 @app.get("/api/audio/{session_name}/{filename}")

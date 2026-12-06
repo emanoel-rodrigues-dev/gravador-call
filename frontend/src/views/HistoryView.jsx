@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Flex, SimpleGrid, Text, chakra } from '@chakra-ui/react';
 import { PlugAvatar } from '../components/PlugAvatar';
 import { SceneBar } from '../components/SceneBar';
+import { AtaTarefas } from '../components/AtaTarefas';
 
 const TranscriptRow = React.memo(function TranscriptRow({
   seg,
@@ -362,7 +363,7 @@ export function HistoryView({
       const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/ata`, { method: 'POST' });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.ok) {
-        setDetail((prev) => (prev && prev.id === sid ? { ...prev, ata_file: data.arquivo } : prev));
+        setDetail((prev) => (prev && prev.id === sid ? { ...prev, ata_file: data.arquivo, ata_tarefas: data.tarefas } : prev));
         setAtaMsg({ ok: true, text: `Ata salva em reunioes/${data.arquivo}` });
       } else {
         setAtaMsg({ ok: false, text: data.detail || 'Não foi possível gerar a ata.' });
@@ -734,7 +735,7 @@ export function HistoryView({
                       {ataBusy ? '⏳ Gerando ata...' : detail?.ata_file ? '📝 Gerar ata de novo' : '📝 Gerar ata (Claude)'}
                     </chakra.button>
                     {ataMsg && (
-                      <Text w="100%" fontSize="11px" fontWeight="600" px="1" color={ataMsg.ok ? 'emerald' : '#ff8a8a'}>
+                      <Text w="100%" fontSize="11px" fontWeight="600" px="1" overflowWrap="anywhere" color={ataMsg.ok ? 'emerald' : '#ff8a8a'}>
                         {ataMsg.ok ? '✓ ' : '⚠ '}
                         {ataMsg.text}
                       </Text>
@@ -837,6 +838,15 @@ export function HistoryView({
                 )}
               </Flex>
             </Flex>
+
+            {detail?.ata_file && Array.isArray(detail?.ata_tarefas) && detail?.transcript?.mode !== 'ingles' && (
+              <AtaTarefas
+                sessionId={selectedId}
+                tarefas={detail.ata_tarefas}
+                onChange={(tarefas) => setDetail((prev) => (prev && prev.id === selectedId ? { ...prev, ata_tarefas: tarefas } : prev))}
+                onSeek={seekAudio}
+              />
+            )}
 
             {/* Animated Scenic Replay Stage! */}
             {detail?.has_transcript && speakersSummary.length > 0 && showReplayStage && (
