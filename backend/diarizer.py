@@ -16,6 +16,7 @@ Usa sherpa-onnx + CAM++ 3D-Speaker + Arquitetura Híbrida em 2 Estágios:
    - NUNCA gera 50–80 "Pessoa N" fantasmas por ruído/risada/fala curta!
 """
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
 from pathlib import Path
@@ -230,6 +231,196 @@ def _viterbi_smooth_assignments(
     return [(prototypes[k]["id"], prototypes[k]["name"]) for k in path]
 
 
+WORD_WINDOW_SEC = 1.5
+WORD_WINDOW_HOP = 0.5
+WORD_SWITCH_PEN = 0.15
+WORD_SWITCH_PEN_PAUSE = 0.05
+
+
+def window_embeddings(
+    sys_audio: np.ndarray,
+    sys_segments: list[dict],
+    sr: int = 16000,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Embeddings de janelas curtas (1.5s, passo 0.5s) sobre a fala: (centros, embs[n, D])."""
+    spans = sorted(
+        (float(s.get("rel_start", s["start"])), float(s.get("rel_end", s["end"]))) for s in sys_segments
+    )
+    regions: list[list[float]] = []
+    for s0, s1 in spans:
+        if regions and s0 - regions[-1][1] <= 0.5:
+            regions[-1][1] = max(regions[-1][1], s1)
+        else:
+            regions.append([s0, s1])
+
+    bounds: list[tuple[float, float]] = []
+    for r0, r1 in regions:
+        if r1 - r0 <= WORD_WINDOW_SEC:
+            starts = [r0]
+        else:
+            starts = list(np.arange(r0, r1 - WORD_WINDOW_SEC, WORD_WINDOW_HOP)) + [r1 - WORD_WINDOW_SEC]
+        bounds += [(float(w0), min(r1, float(w0) + WORD_WINDOW_SEC)) for w0 in starts]
+
+    def embed(b: tuple[float, float]) -> Optional[np.ndarray]:
+        return extract_embedding(sys_audio[max(0, int(b[0] * sr)):min(len(sys_audio), int(b[1] * sr))], sr=sr)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(embed, bounds))
+    centers = [(w0 + w1) / 2.0 for (w0, w1), e in zip(bounds, results) if e is not None]
+    embs = [e for e in results if e is not None]
+    if not embs:
+        return np.zeros(0, dtype=np.float32), np.zeros((0, 0), dtype=np.float32)
+    order = np.argsort(centers)
+    return np.asarray(centers, dtype=np.float32)[order], np.vstack(embs).astype(np.float32)[order]
+
+
+def adapt_prototypes_to_windows(prototypes: list[dict], embs: np.ndarray, rounds: int = 3) -> list[dict]:
+    """
+    Puxa cada protótipo para a voz da própria call usando as janelas em que ele vence com folga
+    (sim >= 0.45 e margem >= 0.10). Mantém 30% do protótipo original como âncora para não derivar.
+    """
+    P = np.vstack([p["emb"] for p in prototypes])
+    for _ in range(rounds):
+        S = embs @ P.T
+        order = np.argsort(-S, axis=1)
+        rows = np.arange(len(S))
+        top = S[rows, order[:, 0]]
+        sec = S[rows, order[:, 1]]
+        newP = []
+        for k in range(len(P)):
+            sel = (order[:, 0] == k) & (top >= 0.45) & (top - sec >= 0.10)
+            if int(sel.sum()) >= 6:
+                m = embs[sel].mean(axis=0)
+                m /= max(1e-8, float(np.linalg.norm(m)))
+                q = 0.3 * prototypes[k]["emb"] + 0.7 * m
+                newP.append(q / max(1e-8, float(np.linalg.norm(q))))
+            else:
+                newP.append(P[k])
+        P = np.vstack(newP)
+    return [{**p, "emb": P[k]} for k, p in enumerate(prototypes)]
+
+
+def _estimate_word_times(text: str, r0: float, r1: float) -> list[dict]:
+    tokens = text.split()
+    if len(tokens) < 2:
+        return []
+    sizes = [len(t) + 1 for t in tokens]
+    total = float(sum(sizes))
+    out, t = [], r0
+    for tok, size in zip(tokens, sizes):
+        dur = (r1 - r0) * size / total
+        out.append({"start": t, "end": t + dur, "word": " " + tok})
+        t += dur
+    return out
+
+
+def assign_speakers_by_word(
+    sys_segments: list[dict],
+    centers: np.ndarray,
+    sims: np.ndarray,
+    prototypes: list[dict],
+) -> list[dict]:
+    """
+    Atribui o locutor palavra a palavra (Viterbi sobre a sequência de palavras, evidência em
+    similaridade x segundos) e quebra cada segmento do Whisper onde o locutor muda.
+    Sem `words` no segmento, o tempo de cada palavra é estimado pelo tamanho do texto dentro do
+    segmento (os segmentos crus têm ~2s e a janela de voz tem resolução de ~0.5s, então quase não
+    muda o resultado e evita o custo do word_timestamps do Whisper).
+    """
+    K = len(prototypes)
+    units: list[tuple[int, float, float, str]] = []
+    for si, seg in enumerate(sys_segments):
+        r0 = float(seg.get("rel_start", seg["start"]))
+        r1 = float(seg.get("rel_end", seg["end"]))
+        words = [w for w in (seg.get("words") or []) if (w.get("word") or "").strip()]
+        if not words:
+            words = _estimate_word_times(seg.get("text", ""), r0, r1)
+        if not words:
+            units.append((si, r0, r1, seg.get("text", "")))
+            continue
+        for w in words:
+            w0 = min(max(float(w["start"]), r0), r1)
+            w1 = min(max(float(w["end"]), w0), r1)
+            units.append((si, w0, w1, w["word"]))
+
+    n = len(units)
+    emit = np.zeros((n, K), dtype=np.float32)
+    for i, (_, u0, u1, _) in enumerate(units):
+        if len(centers) == 0:
+            break
+        inside = (centers >= u0) & (centers <= u1)
+        if inside.any():
+            ev = sims[inside].mean(axis=0)
+        else:
+            mid = (u0 + u1) / 2.0
+            if float(np.min(np.abs(centers - mid))) > WORD_WINDOW_SEC:
+                continue
+            ev = np.array([np.interp(mid, centers, sims[:, k]) for k in range(K)], dtype=np.float32)
+        emit[i] = ev * max(0.15, u1 - u0)
+
+    dp = np.zeros((n, K), dtype=np.float32)
+    back = np.zeros((n, K), dtype=np.int32)
+    dp[0] = emit[0]
+    for i in range(1, n):
+        gap = units[i][1] - units[i - 1][2]
+        pen = WORD_SWITCH_PEN_PAUSE if gap >= 1.0 else WORD_SWITCH_PEN
+        stay = dp[i - 1]
+        best = int(np.argmax(stay))
+        for k in range(K):
+            if stay[k] >= stay[best] - pen:
+                dp[i, k], back[i, k] = stay[k] + emit[i, k], k
+            else:
+                dp[i, k], back[i, k] = stay[best] - pen + emit[i, k], best
+    path = [0] * n
+    path[-1] = int(np.argmax(dp[-1]))
+    for i in range(n - 1, 0, -1):
+        path[i - 1] = int(back[i, path[i]])
+
+    out: list[dict] = []
+    i = 0
+    while i < n:
+        si = units[i][0]
+        j = i
+        while j + 1 < n and units[j + 1][0] == si and path[j + 1] == path[i]:
+            j += 1
+        seg = sys_segments[si]
+        p = prototypes[path[i]]
+        piece = {k: v for k, v in seg.items() if k != "words"}
+        whole = i == 0 or units[i - 1][0] != si
+        whole = whole and (j + 1 == n or units[j + 1][0] != si)
+        if not whole:
+            offset = float(seg["start"]) - float(seg.get("rel_start", seg["start"]))
+            piece["rel_start"] = units[i][1]
+            piece["rel_end"] = units[j][2]
+            piece["start"] = round(units[i][1] + offset, 2)
+            piece["end"] = round(units[j][2] + offset, 2)
+            piece["text"] = "".join(u[3] for u in units[i:j + 1]).strip()
+        piece["speaker_id"] = p["id"]
+        piece["speaker"] = p["name"]
+        out.append(piece)
+        i = j + 1
+    return out
+
+
+def _label_by_word(
+    sys_audio: np.ndarray,
+    sys_segments: list[dict],
+    seg_embs: list[Optional[np.ndarray]],
+    prototypes: list[dict],
+    sr: int,
+) -> list[dict]:
+    centers, embs = window_embeddings(sys_audio, sys_segments, sr=sr)
+    if len(centers) == 0:
+        labels = _viterbi_smooth_assignments(sys_segments, seg_embs, prototypes)
+        for seg, (sid, sname) in zip(sys_segments, labels):
+            seg["speaker_id"] = sid
+            seg["speaker"] = sname
+        return sys_segments
+    adapted = adapt_prototypes_to_windows(prototypes, embs)
+    sims = embs @ np.vstack([p["emb"] for p in adapted]).T
+    return assign_speakers_by_word(sys_segments, centers, sims, adapted)
+
+
 def diarize_system_segments(
     sys_audio: np.ndarray,
     sys_segments: list[dict],
@@ -300,11 +491,7 @@ def diarize_system_segments(
     # Caso 2: Roster fechado (usuário marcou exatamente quem está na call)
     if locked_roster and len(voicebank) >= 2:
         prototypes = _adapt_prototypes(voicebank, vote_indices, seg_embs, seg_top)
-        labels = _viterbi_smooth_assignments(sys_segments, seg_embs, prototypes)
-        for seg, (sid, sname) in zip(sys_segments, labels):
-            seg["speaker_id"] = sid
-            seg["speaker"] = sname
-        return sys_segments
+        return _label_by_word(sys_audio, sys_segments, seg_embs, prototypes, sr)
 
     # Caso 3: Modo Auto-Detectar (Estágio 1: Presença em falas >= 2.0s + Estágio 2: Desconhecidos consistentes)
     min_presence = 1 if n_vote < 5 else max(2, int(n_vote * 0.04))
@@ -379,6 +566,8 @@ def diarize_system_segments(
             unknown_protos.append({"id": pid, "name": pname, "emb": cent})
 
     all_protos = prototypes + unknown_protos
+    if len(all_protos) >= 2:
+        return _label_by_word(sys_audio, sys_segments, seg_embs, all_protos, sr)
     labels = _viterbi_smooth_assignments(sys_segments, seg_embs, all_protos)
     for seg, (sid, sname) in zip(sys_segments, labels):
         seg["speaker_id"] = sid
