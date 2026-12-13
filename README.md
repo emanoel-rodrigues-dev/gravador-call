@@ -4,6 +4,17 @@ Gravador de reuniões, aulas e calls nativo para **macOS (Apple Silicon)** com *
 
 > **Privacidade absoluta:** seus áudios, transcrições, vozes cadastradas e chaves ficam **100% no seu Mac**. Nenhuma gravação é enviada para nuvem.
 
+![Palco ao vivo com fundo, avatares e escolha de projeto](docs/prints/ao-vivo.png)
+
+<details>
+<summary>Banco de vozes e avatares</summary>
+
+![Contatos, vozes e avatares](docs/prints/contatos.png)
+
+</details>
+
+_Prints com dados fictícios._
+
 ---
 
 ## ✨ Destaques
@@ -115,6 +126,16 @@ O palco ao vivo funciona **100% de graça sem nenhuma chave** (com iniciais reat
 3. Clique em **`✨ Foto → Sticker`** em qualquer contato (ou ative **`✨ Estilizar Sticker: ON`** ao cadastrar alguém novo) e selecione uma foto:
    - O gerador usa automaticamente o **avatar do perfil principal** como referência visual de estilo para manter toda a equipe padronizada no mesmo traço.
 4. **Sem chave de API?** Clique em **`📋 Copiar Prompt (Gemini / ChatGPT)`** na própria tela para copiar os prompts oficiais, gerar grátis pela web e subir as imagens manualmente.
+
+---
+
+## 🎨 Fundos do palco
+
+O palco ao vivo vem com 12 fundos originais (desenhados em SVG), agrupados em abas: **Básicos**, **Natureza** e **Ambientes** (mar, praia, floresta, jardim japonês, biblioteca, escritório, cidade cyberpunk, espaço, restaurante e mais).
+
+Para usar imagens suas, crie pastas dentro de `vozes/backgrounds/`: **cada pasta vira uma aba** com o nome dela, e cada imagem (`.jpg`, `.png` ou `.webp`) vira um botão. O botão **Subir Fundo** também aceita uma imagem direto pela tela e a guarda na aba "Meus fundos". Imagens de 2400 px de largura ou mais ficam mais nítidas em telas Retina.
+
+A pasta `vozes/` fica fora do git, então as suas imagens nunca sobem para o repositório.
 
 ---
 
