@@ -151,9 +151,18 @@ cd backend
 
 ---
 
-## 🙏 Créditos
+## 🙏 Créditos e licenças
 
-[MLX Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) com o modelo de voz CAM++ do 3D-Speaker (baixado pelo `install.sh`, não distribuído aqui). Veja a licença de cada projeto.
+O projeto usa, sem redistribuir, o código e os modelos abaixo (os modelos são baixados na instalação). Todos têm licença permissiva:
+
+| Componente | Licença |
+|---|---|
+| [MLX Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper) | MIT |
+| Whisper large-v3-turbo (OpenAI), convertido para MLX por `mlx-community` (o modelo convertido não traz licença própria; vale a do original) | MIT |
+| [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) | Apache-2.0 |
+| Modelo de voz CAM++ do [3D-Speaker](https://github.com/modelscope/3D-Speaker) | Apache-2.0 |
+| FastAPI, uvicorn, python-multipart, SciPy, NumPy | MIT, BSD-3-Clause, Apache-2.0, BSD, BSD |
+| React, Chakra UI, Emotion, esbuild | MIT |
 
 ---
 
