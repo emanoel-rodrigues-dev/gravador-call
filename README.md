@@ -58,7 +58,7 @@ gravador-call/
 
 ### Instalar em 1 comando
 ```bash
-git clone <url-do-seu-repo>
+git clone https://github.com/emanoel-rodrigues-dev/gravador-call.git
 cd gravador-call
 chmod +x install.sh abrir-app.sh
 ./install.sh
