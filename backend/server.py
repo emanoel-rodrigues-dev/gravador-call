@@ -14,6 +14,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import unicodedata
 from pathlib import Path
 from typing import Optional
@@ -596,7 +597,7 @@ def api_transcribe(session_name: str, req: TranscribeReq):
 
 @app.post("/api/sessions/{session_name}/rename-speaker")
 def api_rename_speaker(session_name: str, req: RenameSpeakerReq):
-    """Renomeia todas as falas de um speaker (ex: Pessoa 1 -> Prof. Ana) e opcionalmente salva a voz em vozes/!"""
+    """Renomeia todas as falas de um speaker (ex: Pessoa 1 -> Ana) e opcionalmente salva a voz em vozes/!"""
     sdir = (GRAVACOES_DIR / session_name).resolve()
     tr_file = sdir / "transcricao.json"
     if not str(sdir).startswith(str(GRAVACOES_DIR.resolve())) or not tr_file.exists():
@@ -1557,25 +1558,54 @@ def api_serve_voice(filename: str):
 
 def list_stage_scenes() -> list[dict]:
     scenes = [
-        {"id": "cyber", "name": "💻 Console", "url": None},
+        {"id": "cyber", "name": "💻 Console", "url": None, "group": "Básicos"},
     ]
+    scene_groups = {
+        "magia": "Básicos", "podcast": "Básicos", "lofi": "Básicos",
+        "mar": "Natureza", "praia": "Natureza", "floresta": "Natureza", "jardim-japones": "Natureza",
+        "restaurante": "Ambientes", "biblioteca": "Ambientes", "escritorio": "Ambientes",
+        "cidade-cyberpunk": "Ambientes", "espaco": "Ambientes",
+    }
     builtins = [
         ("magia", "🏰 Salão Mágico"),
         ("podcast", "🎙️ Podcast Neon"),
         ("lofi", "☕ Café Lo-Fi"),
+        ("mar", "🌊 Fundo do Mar"),
+        ("restaurante", "🍽️ Restaurante"),
+        ("espaco", "🚀 Espaço"),
+        ("cidade-cyberpunk", "🌃 Cidade Cyberpunk"),
+        ("praia", "🏖️ Praia"),
+        ("biblioteca", "📚 Biblioteca"),
+        ("floresta", "🌲 Floresta"),
+        ("jardim-japones", "🌸 Jardim Japonês"),
+        ("escritorio", "🏠 Escritório"),
     ]
     for sid, label in builtins:
         for ext in (".jpg", ".png", ".webp", ".svg"):
             fpath = SCENES_DIR / f"{sid}{ext}"
             if fpath.exists():
-                scenes.append({"id": sid, "name": label, "url": f"/assets/scenes/{sid}{ext}?t={int(fpath.stat().st_mtime)}"})
+                scenes.append({"id": sid, "name": label, "group": scene_groups.get(sid, "Básicos"), "url": f"/assets/scenes/{sid}{ext}?t={int(fpath.stat().st_mtime)}"})
                 break
 
-    for ext in (".jpg", ".jpeg", ".png", ".webp"):
-        cf = BACKGROUNDS_DIR / f"custom{ext}"
-        if cf.exists():
-            scenes.append({"id": "custom", "name": "🖼️ Meu Fundo", "url": f"/api/backgrounds/custom{ext}?t={int(cf.stat().st_mtime)}"})
-            break
+    if BACKGROUNDS_DIR.is_dir():
+        image_exts = (".jpg", ".jpeg", ".png", ".webp")
+
+        def personal_scene(cf: Path, group: str, scene_id: str, rel: str) -> dict:
+            label = "Meu Fundo" if cf.stem == "custom" else cf.stem.removeprefix("meu-").replace("-", " ").strip().title() or "Meu Fundo"
+            return {"id": scene_id, "name": f"🖼️ {label}", "group": group,
+                    "url": f"/api/backgrounds/{urllib.parse.quote(rel)}?t={int(cf.stat().st_mtime)}"}
+
+        def slug(text: str) -> str:
+            return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "x"
+
+        folders = sorted((d for d in BACKGROUNDS_DIR.iterdir() if d.is_dir() and not d.name.startswith(".")), key=lambda d: d.name.lower())
+        for folder in folders:
+            for cf in sorted(folder.iterdir(), key=lambda f: f.name.lower()):
+                if cf.suffix.lower() in image_exts and not cf.name.startswith("."):
+                    scenes.append(personal_scene(cf, folder.name, f"meu-{slug(folder.name)}--{slug(cf.stem.removeprefix('meu-'))}", f"{folder.name}/{cf.name}"))
+        for cf in sorted(BACKGROUNDS_DIR.iterdir(), key=lambda f: f.stat().st_mtime):
+            if cf.is_file() and cf.suffix.lower() in image_exts and not cf.name.startswith("."):
+                scenes.append(personal_scene(cf, "Meus fundos", cf.stem, cf.name))
     return scenes
 
 
@@ -1589,19 +1619,22 @@ def api_get_scenes():
 async def api_upload_scene(file: UploadFile = File(...)):
     """Permite subir qualquer imagem personalizada como cenário do palco (salva localmente em vozes/backgrounds/)."""
     BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
-    for old in BACKGROUNDS_DIR.glob("custom.*"):
-        old.unlink(missing_ok=True)
-    ext = Path(file.filename or "bg.jpg").suffix.lower()
+    original = Path(file.filename or "bg.jpg")
+    ext = original.suffix.lower()
     if ext not in (".jpg", ".jpeg", ".png", ".webp"):
         ext = ".jpg"
-    (BACKGROUNDS_DIR / f"custom{ext}").write_bytes(await file.read())
+    slug = re.sub(r"[^a-z0-9]+", "-", original.stem.lower()).strip("-")[:30] or "fundo"
+    scene_id = f"meu-{slug}"
+    for old in BACKGROUNDS_DIR.glob(f"{scene_id}.*"):
+        old.unlink(missing_ok=True)
+    (BACKGROUNDS_DIR / f"{scene_id}{ext}").write_bytes(await file.read())
     s = load_settings()
-    s["stage_scene"] = "custom"
+    s["stage_scene"] = scene_id
     save_settings(s)
-    return {"ok": True, "active": "custom", "scenes": list_stage_scenes()}
+    return {"ok": True, "active": scene_id, "scenes": list_stage_scenes()}
 
 
-@app.get("/api/backgrounds/{filename}")
+@app.get("/api/backgrounds/{filename:path}")
 def api_serve_background(filename: str):
     fpath = (BACKGROUNDS_DIR / filename).resolve()
     if not str(fpath).startswith(str(BACKGROUNDS_DIR.resolve())) or not fpath.is_file():
@@ -1696,7 +1729,7 @@ def serve_index():
     idx = FRONTEND_DIR / "index.html"
     if not idx.exists():
         return HTMLResponse("<h1>Frontend ainda não compilado.</h1>", status_code=503)
-    return FileResponse(idx)
+    return FileResponse(idx, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/dist/{filename}")
@@ -1704,7 +1737,7 @@ def serve_dist(filename: str):
     fpath = (FRONTEND_DIR / "dist" / filename).resolve()
     if not str(fpath).startswith(str((FRONTEND_DIR / "dist").resolve())) or not fpath.is_file():
         raise HTTPException(status_code=404)
-    return FileResponse(fpath)
+    return FileResponse(fpath, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/src/{filename}")

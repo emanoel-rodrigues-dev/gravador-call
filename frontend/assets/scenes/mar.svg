@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="agua" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1f7aa8"/>
+      <stop offset="55%" stop-color="#0d4a72"/>
+      <stop offset="100%" stop-color="#08283f"/>
+    </linearGradient>
+    <linearGradient id="areia" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7a6a3e"/>
+      <stop offset="100%" stop-color="#3f3520"/>
+    </linearGradient>
+    <radialGradient id="luz" cx="50%" cy="0%" r="70%">
+      <stop offset="0%" stop-color="#bff3ff" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#bff3ff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1280" height="540" fill="url(#agua)"/>
+  <rect width="1280" height="540" fill="url(#luz)"/>
+  <g fill="#cff6ff" opacity="0.13">
+    <polygon points="380,0 470,0 640,430 520,430"/>
+    <polygon points="760,0 820,0 1000,430 920,430"/>
+    <polygon points="120,0 170,0 260,430 200,430"/>
+  </g>
+  <path d="M0,440 Q200,410 420,440 T860,430 T1280,445 L1280,540 L0,540 Z" fill="url(#areia)"/>
+  <g stroke="#2f9e6a" stroke-width="9" stroke-linecap="round" fill="none">
+    <path d="M70,450 C40,400 100,370 70,320"/>
+    <path d="M100,450 C130,410 80,380 105,340"/>
+    <path d="M1170,450 C1140,400 1200,370 1170,320"/>
+    <path d="M1205,450 C1235,410 1180,375 1210,335"/>
+  </g>
+  <g>
+    <ellipse cx="300" cy="445" rx="70" ry="16" fill="#2c2418" opacity="0.5"/>
+    <path d="M240,440 C240,380 360,380 360,440 Z" fill="#c2627a"/>
+    <path d="M262,440 L262,405 M300,440 L300,395 M338,440 L338,405" stroke="#e58aa0" stroke-width="5"/>
+  </g>
+  <g>
+    <ellipse cx="640" cy="448" rx="150" ry="20" fill="#2c2418" opacity="0.45"/>
+    <path d="M500,440 C500,330 560,290 640,290 C720,290 780,330 780,440 Z" fill="#d9a05b"/>
+    <circle cx="640" cy="365" r="34" fill="#134a6a" stroke="#8fd3e8" stroke-width="7"/>
+    <circle cx="640" cy="365" r="26" fill="#ffe29a" opacity="0.55"/>
+    <rect x="618" y="395" width="44" height="45" rx="8" fill="#8a4a2c"/>
+    <path d="M560,300 Q640,250 720,300" fill="none" stroke="#f0c987" stroke-width="8" stroke-linecap="round"/>
+    <rect x="628" y="250" width="24" height="44" rx="6" fill="#a85f3b"/>
+  </g>
+  <g>
+    <ellipse cx="985" cy="446" rx="90" ry="14" fill="#2c2418" opacity="0.45"/>
+    <path d="M930,440 C940,370 1030,370 1040,440 Z" fill="#5a8fd0"/>
+    <path d="M945,440 L945,395 M985,440 L985,382 M1025,440 L1025,395" stroke="#8fb8ea" stroke-width="5"/>
+  </g>
+  <g fill="#e8fbff" opacity="0.5">
+    <circle cx="215" cy="200" r="10"/><circle cx="235" cy="150" r="6"/><circle cx="205" cy="110" r="14"/>
+    <circle cx="585" cy="210" r="8"/><circle cx="600" cy="165" r="12"/><circle cx="575" cy="120" r="6"/>
+    <circle cx="905" cy="230" r="11"/><circle cx="925" cy="180" r="7"/><circle cx="895" cy="130" r="13"/>
+    <circle cx="1100" cy="260" r="9"/><circle cx="1115" cy="210" r="6"/>
+  </g>
+  <g fill="#ffb15c" opacity="0.9">
+    <ellipse cx="420" cy="250" rx="22" ry="11"/><polygon points="440,250 462,238 462,262"/>
+    <ellipse cx="1060" cy="300" rx="20" ry="10"/><polygon points="1040,300 1020,289 1020,311"/>
+  </g>
+</svg>

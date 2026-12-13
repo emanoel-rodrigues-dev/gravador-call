@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="terra" cx="35%" cy="35%" r="75%"><stop offset="0%" stop-color="#6fc3ff"/><stop offset="55%" stop-color="#2468b8"/><stop offset="100%" stop-color="#0b2a5c"/></radialGradient>
+    <radialGradient id="halo" cx="50%" cy="50%" r="50%"><stop offset="85%" stop-color="#6fc3ff" stop-opacity="0.45"/><stop offset="100%" stop-color="#6fc3ff" stop-opacity="0"/></radialGradient>
+    <linearGradient id="fundo" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0a0c24"/><stop offset="100%" stop-color="#1c1040"/></linearGradient>
+  </defs>
+  <rect width="1280" height="540" fill="url(#fundo)"/>
+  <g fill="#fff">
+    <circle cx="90" cy="60" r="1.6"/><circle cx="210" cy="140" r="1.2"/><circle cx="330" cy="40" r="1.8"/><circle cx="450" cy="110" r="1.2"/><circle cx="560" cy="60" r="1.5"/><circle cx="690" cy="30" r="1.2"/><circle cx="820" cy="95" r="1.8"/><circle cx="930" cy="50" r="1.3"/><circle cx="1040" cy="130" r="1.6"/><circle cx="1160" cy="70" r="1.4"/><circle cx="1230" cy="180" r="1.2"/><circle cx="140" cy="260" r="1.3"/><circle cx="380" cy="230" r="1.5"/><circle cx="740" cy="210" r="1.2"/><circle cx="1090" cy="250" r="1.7"/><circle cx="60" cy="400" r="1.4"/><circle cx="1210" cy="360" r="1.4"/>
+  </g>
+  <circle cx="900" cy="470" r="330" fill="url(#halo)"/>
+  <circle cx="900" cy="470" r="300" fill="url(#terra)"/>
+  <g fill="#4fae6b" opacity="0.85"><ellipse cx="800" cy="340" rx="70" ry="38" transform="rotate(-20 800 340)"/><ellipse cx="960" cy="320" rx="55" ry="28" transform="rotate(15 960 320)"/><ellipse cx="880" cy="420" rx="48" ry="22"/></g>
+  <g fill="#fff" opacity="0.55"><ellipse cx="760" cy="400" rx="90" ry="14"/><ellipse cx="990" cy="400" rx="80" ry="12"/><ellipse cx="870" cy="300" rx="70" ry="10"/></g>
+  <rect x="0" y="0" width="1280" height="540" fill="none" stroke="#2a2f55" stroke-width="0"/>
+  <path d="M0,0 H1280 V540 H0 Z M120,70 H1160 Q1200,70 1200,110 V430 Q1200,470 1160,470 H120 Q80,470 80,430 V110 Q80,70 120,70 Z" fill="#14161f" fill-rule="evenodd"/>
+  <path d="M120,70 H1160 Q1200,70 1200,110 V430 Q1200,470 1160,470 H120 Q80,470 80,430 V110 Q80,70 120,70 Z" fill="none" stroke="#5b6273" stroke-width="8"/>
+  <g fill="#262a38"><circle cx="45" cy="45" r="8"/><circle cx="1235" cy="45" r="8"/><circle cx="45" cy="495" r="8"/><circle cx="1235" cy="495" r="8"/></g>
+  <g fill="#2fe6a1"><circle cx="150" cy="510" r="5"/></g><g fill="#ffb454"><circle cx="175" cy="510" r="5"/></g>
+</svg>

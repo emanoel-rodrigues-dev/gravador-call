@@ -469,12 +469,28 @@ export function LiveStudioView({
         borderColor={live.recording ? 'phosphor' : 'circuit'}
         borderRadius="18px"
         p="5"
-        style={
+        css={
           activeScene?.url
             ? {
-                backgroundImage: `linear-gradient(180deg, rgba(6, 10, 16, 0.56) 0%, rgba(6, 10, 16, 0.34) 48%, rgba(6, 10, 16, 0.72) 100%), url("${activeScene.url}")`,
-                backgroundSize: 'cover',
-                backgroundPosition: 'center',
+                '&::before': {
+                  content: '""',
+                  position: 'absolute',
+                  inset: 0,
+                  backgroundImage: `url("${activeScene.url}")`,
+                  backgroundSize: 'cover',
+                  backgroundPosition: 'center',
+                  filter: ['magia', 'podcast', 'lofi'].includes(activeScene.id) ? 'brightness(2.1) saturate(1.5)' : activeScene.id.startsWith('meu-') ? 'none' : 'brightness(0.9)',
+                },
+                '&::after': {
+                  content: '""',
+                  position: 'absolute',
+                  inset: 0,
+                  background:
+                    ['magia', 'podcast', 'lofi'].includes(activeScene.id)
+                      ? 'linear-gradient(180deg, rgba(6, 10, 16, 0.28) 0%, rgba(6, 10, 16, 0.06) 50%, rgba(6, 10, 16, 0.38) 100%)'
+                      : 'linear-gradient(180deg, rgba(6, 10, 16, 0.6) 0%, rgba(6, 10, 16, 0.08) 34%, rgba(6, 10, 16, 0.18) 100%)',
+                },
+                '& > *': { position: 'relative', zIndex: 1 },
               }
             : undefined
         }
@@ -490,7 +506,7 @@ export function LiveStudioView({
                 : 'Microfone = Você • Áudio do sistema = ' + singleContact.name}
             </Text>
           </Box>
-          <Flex align="center" gap="2" flexWrap="wrap">
+          <Flex direction="column" align="flex-start" gap="2">
             <SceneBar
               scenes={scenes}
               activeSceneId={activeScene?.id}
@@ -527,8 +543,9 @@ export function LiveStudioView({
             justify="center"
             p="5"
             borderRadius="16px"
-            bg={activeScene?.url ? 'rgba(8, 14, 18, 0.68)' : '#08100b'}
-            backdropFilter={activeScene?.url ? 'blur(8px)' : undefined}
+            bg={activeScene?.url ? 'rgba(8, 14, 18, 0.16)' : '#08100b'}
+            backdropFilter={activeScene?.url ? 'blur(1px)' : undefined}
+            textShadow={activeScene?.url ? '0 1px 4px rgba(0, 0, 0, 0.9)' : undefined}
             border="1px solid"
             borderColor={effectiveMic > 0.08 ? 'phosphor' : 'rgba(148, 163, 184, 0.22)'}
             boxShadow={effectiveMic > 0.08 ? '0 0 28px rgba(165, 255, 91, 0.22)' : '0 8px 24px rgba(0,0,0,0.35)'}
@@ -552,8 +569,9 @@ export function LiveStudioView({
             justify="center"
             p="5"
             borderRadius="16px"
-            bg={activeScene?.url ? 'rgba(8, 14, 18, 0.68)' : '#08100b'}
-            backdropFilter={activeScene?.url ? 'blur(8px)' : undefined}
+            bg={activeScene?.url ? 'rgba(8, 14, 18, 0.16)' : '#08100b'}
+            backdropFilter={activeScene?.url ? 'blur(1px)' : undefined}
+            textShadow={activeScene?.url ? '0 1px 4px rgba(0, 0, 0, 0.9)' : undefined}
             border="1px solid"
             borderColor={effectiveSys > 0.08 ? '#c084fc' : 'rgba(148, 163, 184, 0.22)'}
             boxShadow={effectiveSys > 0.08 ? '0 0 28px rgba(192, 132, 252, 0.24)' : '0 8px 24px rgba(0,0,0,0.35)'}

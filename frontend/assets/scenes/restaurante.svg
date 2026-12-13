@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="parede" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3a2216"/>
+      <stop offset="100%" stop-color="#26150e"/>
+    </linearGradient>
+    <radialGradient id="lampada" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffd27a" stop-opacity="0.8"/>
+      <stop offset="100%" stop-color="#ffd27a" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="noite" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#1b2c52"/>
+      <stop offset="100%" stop-color="#3b3f6e"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="540" fill="url(#parede)"/>
+  <rect y="400" width="1280" height="140" fill="#1a0f09"/>
+  <g stroke="#4a2c1b" stroke-width="2" opacity="0.7">
+    <path d="M0,430 H1280 M0,470 H1280 M0,510 H1280"/>
+    <path d="M160,400 V540 M480,400 V540 M800,400 V540 M1120,400 V540"/>
+  </g>
+  <g>
+    <rect x="470" y="70" width="340" height="230" rx="10" fill="url(#noite)" stroke="#6b3f26" stroke-width="12"/>
+    <path d="M640,70 V300 M470,185 H810" stroke="#6b3f26" stroke-width="8"/>
+    <g fill="#fff3c4" opacity="0.8"><circle cx="520" cy="110" r="2.5"/><circle cx="700" cy="125" r="2"/><circle cx="760" cy="95" r="3"/><circle cx="560" cy="150" r="2"/></g>
+    <path d="M470,300 Q640,240 810,300" fill="#0d1428" opacity="0.7"/>
+  </g>
+  <g>
+    <line x1="160" y1="0" x2="160" y2="95" stroke="#6b3f26" stroke-width="4"/>
+    <circle cx="160" cy="120" r="100" fill="url(#lampada)"/>
+    <path d="M125,118 Q160,70 195,118 Z" fill="#c98a3a"/>
+    <line x1="1120" y1="0" x2="1120" y2="95" stroke="#6b3f26" stroke-width="4"/>
+    <circle cx="1120" cy="120" r="100" fill="url(#lampada)"/>
+    <path d="M1085,118 Q1120,70 1155,118 Z" fill="#c98a3a"/>
+    <line x1="640" y1="0" x2="640" y2="50" stroke="#6b3f26" stroke-width="4"/>
+    <circle cx="640" cy="40" r="50" fill="url(#lampada)" opacity="0.6"/>
+  </g>
+  <g>
+    <rect x="70" y="190" width="180" height="70" rx="12" fill="#12090a" stroke="#ff4d6d" stroke-width="4"/>
+    <text x="160" y="236" font-family="Helvetica, Arial, sans-serif" font-size="34" font-weight="700" text-anchor="middle" fill="#ff6b86">ABERTO</text>
+  </g>
+  <g>
+    <rect x="1020" y="170" width="190" height="95" fill="#2a1a10" stroke="#6b3f26" stroke-width="6"/>
+    <text x="1115" y="215" font-family="Helvetica, Arial, sans-serif" font-size="22" font-weight="700" text-anchor="middle" fill="#f4d9a4">CARDÁPIO</text>
+    <path d="M1045,235 H1185 M1045,250 H1160" stroke="#c9a15f" stroke-width="3" opacity="0.8"/>
+  </g>
+  <g>
+    <rect x="60" y="330" width="260" height="22" rx="8" fill="#a6562f"/>
+    <rect x="80" y="352" width="220" height="12" fill="#6e3a20"/>
+    <rect x="110" y="364" width="14" height="60" fill="#4a2c1b"/><rect x="256" y="364" width="14" height="60" fill="#4a2c1b"/>
+    <rect x="960" y="330" width="260" height="22" rx="8" fill="#a6562f"/>
+    <rect x="980" y="352" width="220" height="12" fill="#6e3a20"/>
+    <rect x="1010" y="364" width="14" height="60" fill="#4a2c1b"/><rect x="1156" y="364" width="14" height="60" fill="#4a2c1b"/>
+    <g fill="#e9e1d0"><ellipse cx="150" cy="326" rx="24" ry="6"/><ellipse cx="240" cy="326" rx="24" ry="6"/><ellipse cx="1050" cy="326" rx="24" ry="6"/><ellipse cx="1140" cy="326" rx="24" ry="6"/></g>
+  </g>
+  <g>
+    <rect x="360" y="340" width="560" height="20" rx="8" fill="#d6a15c"/>
+    <rect x="380" y="360" width="520" height="40" fill="#7a3f22"/>
+    <g fill="#8c3b2a"><rect x="430" y="400" width="14" height="70"/><circle cx="437" cy="478" r="22"/>
+    <rect x="636" y="400" width="14" height="70"/><circle cx="643" cy="478" r="22"/>
+    <rect x="836" y="400" width="14" height="70"/><circle cx="843" cy="478" r="22"/></g>
+  </g>
+</svg>

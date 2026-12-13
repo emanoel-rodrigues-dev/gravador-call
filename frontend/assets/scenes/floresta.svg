@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="ar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#bfe3c0"/><stop offset="60%" stop-color="#6fae7e"/><stop offset="100%" stop-color="#2f6a48"/></linearGradient>
+    <linearGradient id="raio" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fff6c8" stop-opacity="0.55"/><stop offset="100%" stop-color="#fff6c8" stop-opacity="0"/></linearGradient>
+  </defs>
+  <rect width="1280" height="540" fill="url(#ar)"/>
+  <g fill="#3f7a58" opacity="0.5"><rect x="150" y="60" width="26" height="480"/><rect x="520" y="40" width="22" height="500"/><rect x="900" y="70" width="24" height="470"/><rect x="1200" y="50" width="20" height="490"/></g>
+  <g fill="#fff" opacity="0.28"><ellipse cx="300" cy="300" rx="320" ry="36"/><ellipse cx="900" cy="260" rx="360" ry="40"/><ellipse cx="640" cy="360" rx="420" ry="30"/></g>
+  <g fill="url(#raio)"><polygon points="330,0 410,0 600,540 430,540"/><polygon points="640,0 700,0 900,540 760,540"/><polygon points="950,0 1010,0 1160,540 1040,540"/></g>
+  <g fill="#244f3a"><rect x="40" y="0" width="60" height="540"/><rect x="330" y="0" width="46" height="540"/><rect x="700" y="0" width="54" height="540"/><rect x="1090" y="0" width="64" height="540"/></g>
+  <g fill="#1d4230"><path d="M0,430 Q200,380 420,440 T860,430 T1280,440 L1280,540 L0,540 Z"/></g>
+  <g fill="#2f7a4a"><ellipse cx="180" cy="470" rx="90" ry="22"/><ellipse cx="560" cy="480" rx="120" ry="24"/><ellipse cx="980" cy="470" rx="100" ry="22"/></g>
+  <g stroke="#3f9a5a" stroke-width="4" stroke-linecap="round"><path d="M120,500 q10,-40 -4,-70 M135,500 q6,-30 20,-56 M600,505 q10,-36 -2,-64 M980,505 q-8,-34 6,-62"/></g>
+  <g fill="#fff6c8" opacity="0.7"><circle cx="470" cy="250" r="2.5"/><circle cx="520" cy="320" r="2"/><circle cx="820" cy="280" r="2.5"/><circle cx="880" cy="350" r="2"/><circle cx="260" cy="340" r="2"/></g>
+</svg>

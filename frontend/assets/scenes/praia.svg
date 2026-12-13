@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 540" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="ceu" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#3b2a6e"/><stop offset="45%" stop-color="#d9566b"/><stop offset="80%" stop-color="#ffb35c"/><stop offset="100%" stop-color="#ffe0a0"/></linearGradient>
+    <linearGradient id="mar" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#c0566f"/><stop offset="100%" stop-color="#3a2f66"/></linearGradient>
+    <linearGradient id="areia" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#d9a066"/><stop offset="100%" stop-color="#8a5a3a"/></linearGradient>
+  </defs>
+  <rect width="1280" height="540" fill="url(#ceu)"/>
+  <circle cx="640" cy="300" r="90" fill="#fff3b8"/><circle cx="640" cy="300" r="140" fill="#ffe08a" opacity="0.3"/>
+  <g fill="#fff" opacity="0.35"><ellipse cx="260" cy="130" rx="150" ry="18"/><ellipse cx="320" cy="160" rx="100" ry="12"/><ellipse cx="980" cy="110" rx="170" ry="18"/><ellipse cx="900" cy="150" rx="110" ry="12"/></g>
+  <rect y="300" width="1280" height="130" fill="url(#mar)"/>
+  <g fill="#ffe9a8" opacity="0.7"><rect x="560" y="310" width="160" height="4" rx="2"/><rect x="590" y="326" width="100" height="4" rx="2"/><rect x="610" y="342" width="60" height="4" rx="2"/><rect x="200" y="360" width="90" height="3" rx="2"/><rect x="980" y="350" width="110" height="3" rx="2"/></g>
+  <path d="M0,420 Q320,390 640,410 T1280,415 L1280,540 L0,540 Z" fill="url(#areia)"/>
+  <path d="M0,420 Q320,390 640,410 T1280,415" fill="none" stroke="#fff" stroke-width="4" opacity="0.45"/>
+  <g>
+    <path d="M1090,480 C1086,400 1096,340 1120,290" fill="none" stroke="#2a1a22" stroke-width="12" stroke-linecap="round"/>
+    <g fill="#1f5a3a"><path d="M1120,290 C1080,270 1050,290 1040,320 C1070,300 1095,298 1120,300"/><path d="M1120,290 C1160,265 1195,280 1210,310 C1180,292 1150,292 1120,300"/><path d="M1120,290 C1110,250 1130,225 1160,215 C1145,240 1135,265 1124,294"/><path d="M1120,290 C1090,255 1060,250 1035,260 C1065,270 1092,280 1118,296"/></g>
+  </g>
+  <g>
+    <path d="M200,475 L240,475 L235,520 L205,520 Z" fill="#c25a4a"/><path d="M160,475 Q220,425 280,475 Z" fill="#e8d6a8"/><path d="M220,425 L220,478" stroke="#6a3a2a" stroke-width="4"/>
+  </g>
+</svg>
