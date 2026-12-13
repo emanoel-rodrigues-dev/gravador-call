@@ -20,7 +20,7 @@ from typing import Optional
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
-from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
@@ -52,12 +52,23 @@ AVATARS_DIR.mkdir(parents=True, exist_ok=True)
 BACKGROUNDS_DIR.mkdir(parents=True, exist_ok=True)
 
 app = FastAPI(title="Gravador Call — Studio Local (0 Tokens)")
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+SERVER_PORT = 4175
+ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
+ALLOWED_ORIGINS = {f"http://127.0.0.1:{SERVER_PORT}", f"http://localhost:{SERVER_PORT}"}
+
+
+def origin_allowed(origin: Optional[str]) -> bool:
+    return not origin or origin in ALLOWED_ORIGINS
+
+
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=ALLOWED_HOSTS)
+
+
+@app.middleware("http")
+async def block_foreign_origins(request, call_next):
+    if not origin_allowed(request.headers.get("origin")):
+        return JSONResponse({"detail": "Origem não permitida."}, status_code=403)
+    return await call_next(request)
 
 # Estado global em memória de gravação + job de transcrição
 STATE = {
@@ -1659,6 +1670,9 @@ def api_save_settings(req: SettingsUpdateReq):
 
 @app.websocket("/ws/live")
 async def ws_live(websocket: WebSocket):
+    if not origin_allowed(websocket.headers.get("origin")):
+        await websocket.close(code=1008)
+        return
     await websocket.accept()
     try:
         while True:
@@ -1704,4 +1718,4 @@ def serve_src(filename: str):
 if __name__ == "__main__":
     import uvicorn
     bootstrap_contacts()
-    uvicorn.run(app, host="127.0.0.1", port=4175, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=SERVER_PORT, log_level="warning")

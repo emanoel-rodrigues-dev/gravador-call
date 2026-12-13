@@ -70,6 +70,24 @@ chmod +x install.sh abrir-app.sh
 
 > Na primeira gravação, o macOS solicitará permissão de **Microfone** e **Gravação de Tela e Áudio do Sistema** (usada exclusivamente pelo `ScreenCaptureKit` para capturar o áudio da call sem instalar drivers virtuais).
 
+### Permissões e solução de problemas
+
+O app precisa de **Microfone** e de **Gravação de Tela e Áudio do Sistema** (Ajustes do Sistema › Privacidade e Segurança). Sem elas a gravação sai vazia, e a tela mostra o motivo ao parar.
+
+- **A gravação saiu vazia:** veja a mensagem na tela e o log em `gravacoes/.gravador.log`.
+- **O macOS parou de aceitar a permissão** (acontece quando o app é recompilado e a assinatura muda): reinicie as permissões e abra o app de novo:
+  ```bash
+  tccutil reset ScreenCapture com.local.gravadorcallstudio
+  tccutil reset Microphone com.local.gravadorcallstudio
+  ```
+- **Eco do alto-falante no microfone:** use fone, ou deixe o volume do Mac no mudo. O áudio da call é capturado antes do volume, então o mudo não atrapalha a gravação (testado com os alto-falantes do MacBook).
+
+### Quem é quem na transcrição
+
+- **Quem está na reunião vazio (descobrir sozinho):** o app separa as vozes da call e só usa um nome do banco de vozes quando a voz bate forte e sem empate com outra voz cadastrada. O resto vira `Pessoa 1`, `Pessoa 2`… e você renomeia uma vez no ✏️.
+- **Pessoas marcadas:** o app escolhe só entre elas. Quem não foi marcado e falar será atribuído a um dos marcados, e com uma só pessoa marcada a call inteira vai para ela.
+- **Limites conhecidos:** vozes muito parecidas podem se confundir; respostas curtas ("sim", "cinco anos") ficam dentro da fala de quem perguntou; o canal do microfone é sempre "você" (o app não identifica outras pessoas falando perto do seu microfone).
+
 ---
 
 ## 📊 Benchmarks Reais (Apple M5 Pro · 24 GB)
@@ -100,7 +118,18 @@ O palco ao vivo funciona **100% de graça sem nenhuma chave** (com iniciais reat
 
 ---
 
+## 📝 Atas com Claude Code (opcional)
+
+O botão **Gerar ata** usa o seu próprio [Claude Code](https://claude.com/claude-code) (comando `claude` no PATH, ou `GRAVADOR_CLAUDE_BIN`), sem ferramentas, sem MCP e sem hooks. O modelo padrão é `sonnet` (`GRAVADOR_CLAUDE_MODEL` troca). A ata é salva em `reunioes/<projeto>/` e entra no `INDICE_REUNIOES.md`.
+
+- **Projeto da reunião:** na tela de gravação, escolha uma das pastas de `reunioes/` (ou "Claude decide"). A escolha vale antes do palpite do Claude.
+- Sem o Claude Code instalado, o botão **Copiar p/ IA** continua funcionando.
+
+---
+
 ## 🔐 Segurança & Open Source (BYOK)
+
+O servidor escuta só em `127.0.0.1:4175`, aceita apenas os hosts `127.0.0.1` e `localhost` e recusa pedidos vindos de outros sites (Origin), então uma página aberta no navegador não consegue ler suas gravações nem iniciar uma gravação.
 
 O arquivo [`.gitignore`](.gitignore) protege automaticamente:
 - `.env` e `backend/settings.json` (chaves e preferências locais)
@@ -110,6 +139,21 @@ O arquivo [`.gitignore`](.gitignore) protege automaticamente:
 - `hooks/` (scripts locais seus)
 
 **Aviso de ata pronta (opcional):** se existir um executável em `hooks/ata-pronta`, o app o chama quando uma ata é gerada, com um JSON no stdin (`projeto`, `titulo`, `data`, `resumo_curto`, `arquivo`). Use para mandar uma notificação para onde quiser.
+
+---
+
+## 🧪 Testes
+
+```bash
+cd backend
+.venv/bin/python -m unittest discover -s tests
+```
+
+---
+
+## 🙏 Créditos
+
+[MLX Whisper](https://github.com/ml-explore/mlx-examples/tree/main/whisper), [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) com o modelo de voz CAM++ do 3D-Speaker (baixado pelo `install.sh`, não distribuído aqui). Veja a licença de cada projeto.
 
 ---
 
