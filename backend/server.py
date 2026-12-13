@@ -38,6 +38,9 @@ FRONTEND_DIR = ROOT_DIR / "frontend"
 SCENES_DIR = FRONTEND_DIR / "assets" / "scenes"
 BACKEND_DIR = ROOT_DIR / "backend"
 GRAVADOR_BIN = ROOT_DIR / "gravador-call"
+RECORDER_LOG = ROOT_DIR / "gravacoes" / ".gravador.log"
+RECORDED_AUDIO_FILES = ("apenas_voce.m4a", "apenas_participantes.m4a", "call_completa.m4a")
+RECORDER_PROC: Optional[subprocess.Popen] = None
 SETTINGS_FILE = BACKEND_DIR / "settings.json"
 CONTACTS_FILE = VOZES_DIR / "contacts.json"
 ENV_FILE = ROOT_DIR / ".env"
@@ -70,6 +73,7 @@ STATE = {
     "active_multi_speaker": True,
     "active_mode": "reuniao",
     "active_language": "pt",
+    "active_projeto": None,
 }
 STATE_LOCK = threading.Lock()
 ATA_LOCK = threading.Lock()
@@ -365,6 +369,7 @@ class RecordStartReq(BaseModel):
     participant_id: str = "equipe"
     participant_name: str = "Grupo (Auto-Detectar)"
     custom_name: Optional[str] = None
+    projeto: Optional[str] = None
 
 
 class RecordStopReq(BaseModel):
@@ -431,6 +436,7 @@ def api_record_start(req: RecordStartReq):
         STATE["active_participant_ids"] = req.participant_ids
         STATE["active_participant_id"] = req.participant_id
         STATE["active_participant"] = req.participant_name
+        STATE["active_projeto"] = req.projeto if req.projeto in list_projects() else None
         STATE["last_error"] = None
 
     args = [str(GRAVADOR_BIN), "record"]
@@ -439,14 +445,85 @@ def api_record_start(req: RecordStartReq):
         if safe:
             args += ["86400", safe]
 
-    subprocess.Popen(
-        args,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-    )
-    time.sleep(0.45)
+    global RECORDER_PROC
+    with open(RECORDER_LOG, "w", encoding="utf-8") as log:
+        RECORDER_PROC = subprocess.Popen(
+            args,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    proc = RECORDER_PROC
+    deadline = time.time() + 3.0
+    while time.time() < deadline:
+        if proc.poll() is not None or "GRAVACAO_INICIADA" in read_recorder_log():
+            break
+        time.sleep(0.15)
+    if proc.poll() is not None:
+        message = recorder_failure_message(read_recorder_log(), proc.returncode)
+        with STATE_LOCK:
+            STATE["last_error"] = message
+        return {"ok": False, "message": message, "status": get_recording_status()}
     return {"ok": True, "status": get_recording_status()}
+
+
+def read_recorder_log() -> str:
+    try:
+        return RECORDER_LOG.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def recorder_failure_message(log_text: str, returncode: Optional[int]) -> str:
+    if "TCC" in log_text:
+        return (
+            "O macOS bloqueou a captura do áudio da call. Ligue o Gravador Call Studio em Ajustes do Sistema › "
+            "Privacidade e Segurança › Gravação do Áudio do Sistema e da Tela e abra o app de novo."
+        )
+    if returncode == -signal.SIGABRT:
+        return (
+            "O macOS encerrou o gravador ao pedir o microfone. Ligue o Gravador Call Studio em Ajustes do Sistema › "
+            "Privacidade e Segurança › Microfone e abra o app de novo."
+        )
+    lines = [l for l in log_text.strip().splitlines() if l.strip()]
+    detail = f": {lines[-1]}" if lines else "."
+    return f"O gravador parou sem gravar áudio{detail}"
+
+
+def session_has_audio(sdir: Path) -> bool:
+    return any((sdir / f).exists() and (sdir / f).stat().st_size > 0 for f in RECORDED_AUDIO_FILES)
+
+
+def wait_recorder_exit(timeout: float = 600.0) -> Optional[int]:
+    proc = RECORDER_PROC
+    pid_file = GRAVACOES_DIR / ".pid"
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if proc is not None:
+            if proc.poll() is not None:
+                return proc.returncode
+        elif not pid_file.exists():
+            return None
+        time.sleep(0.5)
+    return None
+
+
+def finish_recording(session_name: Optional[str], auto_transcribe: bool, params: dict, projeto: Optional[str] = None):
+    returncode = wait_recorder_exit()
+    sdir = GRAVACOES_DIR / session_name if session_name else None
+    if sdir is None or not sdir.exists() or not session_has_audio(sdir):
+        with STATE_LOCK:
+            STATE["last_error"] = recorder_failure_message(read_recorder_log(), returncode)
+        return
+    if projeto:
+        (sdir / SESSION_PROJECT_FILE).write_text(projeto, encoding="utf-8")
+    if not auto_transcribe:
+        return
+    try:
+        start_transcription_thread(session_name, **params)
+    except Exception as e:
+        with STATE_LOCK:
+            STATE["last_error"] = str(e)
 
 
 @app.post("/api/record/stop")
@@ -462,34 +539,26 @@ def api_record_stop(req: RecordStopReq):
         latest_path = Path(latest_file.read_text(encoding="utf-8").strip())
         session_name = latest_path.name
 
-    started_transcription = False
-    if req.auto_transcribe and session_name and (GRAVACOES_DIR / session_name).exists():
-        with STATE_LOCK:
-            mode = STATE["active_mode"]
-            lang = STATE["active_language"]
-            part = STATE["active_participant"]
-            part_id = STATE["active_participant_id"]
-            multi = STATE["active_multi_speaker"]
-            part_ids = list(STATE["active_participant_ids"])
-        try:
-            start_transcription_thread(
-                session_name,
-                mode=mode,
-                language=lang,
-                participant_name=part,
-                participant_id=part_id,
-                multi_speaker=multi,
-                selected_contact_ids=part_ids,
-            )
-            started_transcription = True
-        except Exception as e:
-            with STATE_LOCK:
-                STATE["last_error"] = str(e)
+    with STATE_LOCK:
+        params = {
+            "mode": STATE["active_mode"],
+            "language": STATE["active_language"],
+            "participant_name": STATE["active_participant"],
+            "participant_id": STATE["active_participant_id"],
+            "multi_speaker": STATE["active_multi_speaker"],
+            "selected_contact_ids": list(STATE["active_participant_ids"]),
+        }
+        projeto = STATE["active_projeto"]
+    threading.Thread(
+        target=finish_recording,
+        args=(session_name, bool(req.auto_transcribe), params, projeto),
+        daemon=True,
+    ).start()
 
     return {
         "ok": True,
         "session": session_name,
-        "auto_transcribe_started": started_transcription,
+        "auto_transcribe_started": bool(req.auto_transcribe and session_name),
         "stdout": proc.stdout.strip(),
     }
 
@@ -847,6 +916,7 @@ SEM_PRAZO = "sem prazo"
 TAREFAS_INICIO = "<!-- tarefas:inicio -->"
 TAREFAS_FIM = "<!-- tarefas:fim -->"
 SEM_PROJETO = "_sem_projeto"
+SESSION_PROJECT_FILE = "projeto.txt"
 INDICE_NOME = "INDICE_REUNIOES.md"
 
 
@@ -854,6 +924,19 @@ def list_projects() -> list[str]:
     if not REUNIOES_DIR.is_dir():
         return []
     return sorted(p.name for p in REUNIOES_DIR.iterdir() if p.is_dir() and not p.name.startswith((".", "_")))
+
+
+def session_project(sdir: Path) -> Optional[str]:
+    try:
+        nome = (sdir / SESSION_PROJECT_FILE).read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return nome if nome in list_projects() else None
+
+
+@app.get("/api/projects")
+def api_projects():
+    return {"projects": list_projects()}
 
 
 def ata_schema(projetos: list[str]) -> dict:
@@ -1139,7 +1222,9 @@ def api_generate_ata(session_name: str):
 
         tarefas = preparar_tarefas(transcript, ata) if transcript.get("mode") != "ingles" else []
         nome, md, data_br, participantes = render_ata(session_name, transcript, ata, tarefas)
-        projeto = ata.get("projeto") if ata.get("projeto") in projetos else (SEM_PROJETO if projetos else "")
+        projeto = session_project(sdir) or (
+            ata.get("projeto") if ata.get("projeto") in projetos else (SEM_PROJETO if projetos else "")
+        )
         pasta = REUNIOES_DIR / projeto if projeto else REUNIOES_DIR
         pasta.mkdir(parents=True, exist_ok=True)
         destino = pasta / nome

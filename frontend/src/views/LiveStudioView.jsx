@@ -23,6 +23,15 @@ export function LiveStudioView({
   const [simulating, setSimulating] = useState(false);
   const [simLevels, setSimLevels] = useState({ mic: 0, sys: 0 });
   const [feedback, setFeedback] = useState('');
+  const [projects, setProjects] = useState([]);
+  const [projeto, setProjeto] = useState('');
+
+  useEffect(() => {
+    fetch('/api/projects')
+      .then((r) => r.json())
+      .then((d) => setProjects(d.projects || []))
+      .catch(() => setProjects([]));
+  }, []);
 
   const selfContact = contacts.find((c) => c.is_self) || { id: 'me', name: 'Você', initials: 'VC', color: '#a5ff5b', avatar: {} };
   const participants = contacts.filter((c) => !c.is_self && c.id !== 'equipe');
@@ -102,6 +111,7 @@ export function LiveStudioView({
           participant_ids: multiSpeaker ? selectedIds : [singleContact.id],
           participant_id: multiSpeaker ? 'equipe' : singleContact.id,
           participant_name: partLabel,
+          projeto: projeto || null,
         }),
       });
       const data = await res.json();
@@ -130,6 +140,8 @@ export function LiveStudioView({
             : `Gravação salva em ${data.session}!`
         );
         onRefreshSessions();
+      } else {
+        setFeedback(data.message || 'Não foi possível finalizar a gravação.');
       }
     } catch {
       setFeedback('Erro ao finalizar gravação.');
@@ -329,6 +341,36 @@ export function LiveStudioView({
             </Flex>
           </Box>
         </SimpleGrid>
+
+        {projects.length > 0 && (
+          <Box mt="3.5" pt="3.5" borderTop="1px solid #16232e">
+            <Text fontSize="10.5px" fontWeight="700" color="#6d859c" mb="2" letterSpacing="0.06em">
+              PROJETO DA REUNIÃO (A ATA VAI PARA ESTA PASTA)
+            </Text>
+            <Flex gap="1.5" flexWrap="wrap">
+              {[{ id: '', label: 'Claude decide' }, ...projects.map((p) => ({ id: p, label: p }))].map((p) => (
+                <chakra.button
+                  key={p.id || 'auto'}
+                  type="button"
+                  disabled={live.recording}
+                  onClick={() => setProjeto(p.id)}
+                  py="1.5"
+                  px="3"
+                  borderRadius="999px"
+                  fontSize="11.5px"
+                  fontWeight="700"
+                  cursor={live.recording ? 'not-allowed' : 'pointer'}
+                  bg={projeto === p.id ? 'rgba(165, 255, 91, 0.14)' : '#101a22'}
+                  color={projeto === p.id ? 'phosphor' : '#8aa1b8'}
+                  border="1px solid"
+                  borderColor={projeto === p.id ? 'phosphor' : '#1e2f3d'}
+                >
+                  {p.label}
+                </chakra.button>
+              ))}
+            </Flex>
+          </Box>
+        )}
 
         {/* Multi-select chips (Group) OR Single-person selector (1-on-1) */}
         <Box mt="3.5" pt="3.5" borderTop="1px solid #16232e">

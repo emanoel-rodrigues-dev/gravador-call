@@ -15,7 +15,6 @@ Usa sherpa-onnx + CAM++ 3D-Speaker + Arquitetura Híbrida em 2 Estágios:
      Agglomerative Hierarchical Clustering (SciPy) com poda de micro-clusters.
    - NUNCA gera 50–80 "Pessoa N" fantasmas por ruído/risada/fala curta!
 """
-from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import os
 import subprocess
@@ -32,6 +31,13 @@ BACKEND_DIR = Path(__file__).resolve().parent
 MODEL_PATH = BACKEND_DIR / "models" / "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 
 _EXTRACTOR = None
+
+AUTO_CLUSTER_CUT = 0.45
+AUTO_MIN_GROUP_SEC = 15.0
+AUTO_NAME_MIN_SIM = 0.65
+AUTO_NAME_MARGIN = 0.08
+AUTO_MERGE_SIM = 0.60
+
 _VOICEBANK_CACHE: dict[str, tuple[float, np.ndarray]] = {}
 
 
@@ -433,9 +439,8 @@ def diarize_system_segments(
     """
     Diarização Híbrida em 2 Estágios + Viterbi Temporal:
     - Roster fechado (`selected_ids` informado): trava nos participantes selecionados com adaptação de sessão + Viterbi.
-    - Auto-detectar (`selected_ids` vazio): confirma presenças reais em `vozes/` (usando falas >= 2.0s),
-      só cria `Pessoa N` se houver bloco longo e consistente (>= 15s) realmente desconhecido, e aplica
-      suavização Viterbi para não picotar frases contínuas!
+    - Auto-detectar (`selected_ids` vazio): agrupa as falas >= 2.0s por voz, dá nome de `vozes/` só ao grupo
+      (>= 15s) que bate forte e sem empate com uma voz cadastrada; os outros grupos viram `Pessoa N`.
     """
     if not sys_segments or get_extractor() is None:
         return sys_segments
@@ -474,7 +479,6 @@ def diarize_system_segments(
         return sys_segments
 
     vote_indices = long_indices if len(long_indices) >= 3 else valid_indices
-    n_vote = len(vote_indices)
 
     # Pontua segmentos válidos contra o banco de vozes disponível
     seg_top: dict[int, list[tuple[float, dict]]] = {}
@@ -493,86 +497,73 @@ def diarize_system_segments(
         prototypes = _adapt_prototypes(voicebank, vote_indices, seg_embs, seg_top)
         return _label_by_word(sys_audio, sys_segments, seg_embs, prototypes, sr)
 
-    # Caso 3: Modo Auto-Detectar (Estágio 1: Presença em falas >= 2.0s + Estágio 2: Desconhecidos consistentes)
-    min_presence = 1 if n_vote < 5 else max(2, int(n_vote * 0.04))
-    wins: Counter = Counter()
-    win_scores: dict[str, list[float]] = {}
+    # Caso 3: Auto-detectar. Primeiro separa as vozes da call em grupos, depois só dá nome conhecido ao grupo
+    # que bate forte e sem empate com uma voz de vozes/; o resto vira Pessoa N (nome errado é pior que Pessoa N).
+    cluster_idx = long_indices if len(long_indices) >= 2 else valid_indices
 
-    for idx in vote_indices:
-        sims = seg_top.get(idx)
-        if not sims:
+    def _dur(i: int) -> float:
+        seg = sys_segments[i]
+        return float(seg.get("rel_end", seg["end"])) - float(seg.get("rel_start", seg["start"]))
+
+    if len(cluster_idx) == 1:
+        lbls = np.array([1])
+    else:
+        X = np.vstack([seg_embs[i] for i in cluster_idx])
+        lbls = fcluster(
+            linkage(np.nan_to_num(pdist(X, metric="cosine"), nan=1.0), method="average"),
+            t=AUTO_CLUSTER_CUT,
+            criterion="distance",
+        )
+
+    groups = []
+    for k in set(lbls.tolist()):
+        members = [cluster_idx[j] for j in range(len(cluster_idx)) if lbls[j] == k]
+        cent = np.mean([seg_embs[m] for m in members], axis=0)
+        cent /= max(1e-8, float(np.linalg.norm(cent)))
+        groups.append({"dur": sum(_dur(m) for m in members), "cent": cent, "voice": None})
+    groups.sort(key=lambda g: g["dur"], reverse=True)
+
+    big = [g for g in groups if g["dur"] >= AUTO_MIN_GROUP_SEC] or groups[:1]
+    for g in big:
+        scores = sorted((cosine_sim(g["cent"], v["emb"]) for v in voicebank), reverse=True)
+        if not scores:
             continue
-        top_sc, top_v = sims[0]
-        if top_sc >= 0.48:
-            vid = top_v["id"]
-            wins[vid] += 1
-            win_scores.setdefault(vid, []).append(top_sc)
+        best_v = max(voicebank, key=lambda v: cosine_sim(g["cent"], v["emb"]))
+        second = scores[1] if len(scores) > 1 else -1.0
+        if scores[0] >= AUTO_NAME_MIN_SIM and scores[0] - second >= AUTO_NAME_MARGIN:
+            g["voice"] = best_v
 
-    present_ids = {
-        vid
-        for vid, cnt in wins.items()
-        if cnt >= min_presence and float(np.mean(win_scores[vid])) >= 0.50
-    }
-    present_vb = [v for v in voicebank if v["id"] in present_ids]
-    prototypes = _adapt_prototypes(present_vb, vote_indices, seg_embs, seg_top)
+    named = [g for g in big if g["voice"] is not None]
+    known: dict[str, dict] = {}
+    for g in named:
+        known.setdefault(g["voice"]["id"], {"voice": g["voice"], "parts": []})["parts"].append(g)
 
-    # Identifica sobras LONGAS (>= 2.2s) realmente longe de todos os presentes (evita "Pessoa 1" fantasma de 1.5s!)
-    residual_long: list[int] = []
-    for idx in vote_indices:
-        e = seg_embs[idx]
-        if prototypes:
-            best_sc = max(cosine_sim(e, p["emb"]) for p in prototypes)
-            if best_sc >= 0.35:
-                continue
-        residual_long.append(idx)
-
-    min_unknown = 1 if (not prototypes and n_vote < 4) else max(4, int(n_vote * 0.06))
-    residual_sec = sum(
-        float(sys_segments[i].get("rel_end", sys_segments[i]["end"]))
-        - float(sys_segments[i].get("rel_start", sys_segments[i]["start"]))
-        for i in residual_long
-    )
-
-    unknown_protos: list[dict] = []
-    if len(residual_long) >= min_unknown and (not prototypes or residual_sec >= 15.0):
-        Xr = np.vstack([seg_embs[i] for i in residual_long])
-        if len(Xr) == 1:
-            rlbls = np.array([1])
+    unknown = []
+    for g in big:
+        if g["voice"] is not None:
+            continue
+        near = max(named, key=lambda n: cosine_sim(g["cent"], n["cent"]), default=None)
+        if near is not None and cosine_sim(g["cent"], near["cent"]) >= AUTO_MERGE_SIM:
+            known[near["voice"]["id"]]["parts"].append(g)
         else:
-            dists = np.nan_to_num(pdist(Xr, metric="cosine"), nan=1.0)
-            Z = linkage(dists, method="average")
-            rlbls = fcluster(Z, t=0.52, criterion="distance")
-            if len(set(rlbls)) > max_unknown_speakers:
-                rlbls = fcluster(Z, t=max_unknown_speakers, criterion="maxclust")
+            unknown.append(g)
 
-        rc = Counter(rlbls)
-        majors = [k for k, v in rc.items() if v >= min_unknown]
-        if not majors and not prototypes:
-            majors = [max(rc.keys(), key=lambda k: rc[k])]
+    all_protos: list[dict] = []
+    for item in known.values():
+        total = sum(g["dur"] for g in item["parts"])
+        cent = sum(g["cent"] * g["dur"] for g in item["parts"]) / total
+        cent /= max(1e-8, float(np.linalg.norm(cent)))
+        emb = 0.3 * item["voice"]["emb"] + 0.7 * cent
+        emb /= max(1e-8, float(np.linalg.norm(emb)))
+        all_protos.append({"id": item["voice"]["id"], "name": item["voice"]["name"], "emb": emb})
+    for n, g in enumerate(unknown[:max_unknown_speakers], 1):
+        all_protos.append({"id": f"pessoa_{n}", "name": f"Pessoa {n}", "emb": g["cent"]})
 
-        unk_num = 1
-        for k in sorted(majors, key=lambda x: rc[x], reverse=True):
-            members = [residual_long[p] for p, l in enumerate(rlbls) if l == k]
-            cent = np.mean([seg_embs[m] for m in members], axis=0)
-            cent /= max(1e-8, float(np.linalg.norm(cent)))
-
-            if prototypes:
-                best_k_sim = max(cosine_sim(cent, p["emb"]) for p in prototypes)
-                if best_k_sim >= 0.40:
-                    continue
-
-            pid, pname = f"pessoa_{unk_num}", f"Pessoa {unk_num}"
-            unk_num += 1
-            unknown_protos.append({"id": pid, "name": pname, "emb": cent})
-
-    all_protos = prototypes + unknown_protos
     if len(all_protos) >= 2:
         return _label_by_word(sys_audio, sys_segments, seg_embs, all_protos, sr)
-    labels = _viterbi_smooth_assignments(sys_segments, seg_embs, all_protos)
-    for seg, (sid, sname) in zip(sys_segments, labels):
-        seg["speaker_id"] = sid
-        seg["speaker"] = sname
-
+    for seg in sys_segments:
+        seg["speaker_id"] = all_protos[0]["id"]
+        seg["speaker"] = all_protos[0]["name"]
     return sys_segments
 
 
