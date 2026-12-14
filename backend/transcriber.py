@@ -94,6 +94,44 @@ def channel_rms(audio: np.ndarray, start_s: float, end_s: float, sr: int = 16000
     return float(np.sqrt(np.mean(seg * seg)))
 
 
+ECHO_CORR_MIN = 0.7
+ENV_FPS = 50
+
+
+def band_envelope(audio: np.ndarray, sr: int = 16000) -> np.ndarray:
+    n_fft, hop = 640, 320
+    if len(audio) < n_fft:
+        return np.zeros(0, dtype=np.float32)
+    win = np.hanning(n_fft).astype(np.float32)
+    freqs = np.fft.rfftfreq(n_fft, 1.0 / sr)
+    band = (freqs >= 300) & (freqs <= 3400)
+    frames = np.lib.stride_tricks.sliding_window_view(audio.astype(np.float32, copy=False), n_fft)[::hop]
+    out = np.empty(len(frames), dtype=np.float32)
+    for i in range(0, len(frames), 4096):
+        spec = np.fft.rfft(frames[i:i + 4096] * win, axis=1)
+        out[i:i + 4096] = np.log1p(1e3 * np.sum(np.abs(spec[:, band]) ** 2, axis=1))
+    return out
+
+
+def echo_correlation(mic_env: np.ndarray, sys_env: np.ndarray, start_s: float, end_s: float, max_lag: int = 15) -> Optional[float]:
+    """Quanto o som do microfone acompanha o da call no tempo (eco do alto-falante => perto de 1)."""
+    a, b = int(start_s * ENV_FPS), int(end_s * ENV_FPS)
+    if b - a < 25 or b > len(mic_env) or b > len(sys_env):
+        return None
+    x = mic_env[a:b] - mic_env[a:b].mean()
+    best = None
+    for lag in range(-max_lag, max_lag + 1):
+        a2, b2 = a + lag, b + lag
+        if a2 < 0 or b2 > len(sys_env):
+            continue
+        y = sys_env[a2:b2] - sys_env[a2:b2].mean()
+        den = float(np.sqrt((x * x).sum() * (y * y).sum()))
+        if den > 0:
+            c = float((x * y).sum() / den)
+            best = c if best is None else max(best, c)
+    return best
+
+
 SHORT_NOISE_PHRASES = {
     "e aí", "e ai", "e aí e aí", "e ai e ai", "é", "aí", "ah", "hm", "hmm", "uh", "tá", "ok",
 }
@@ -436,6 +474,13 @@ def deduplicate_bleed(
     filtered_mic = []
     for m in mic_segs:
         is_echo = False
+        echo_corr = m.get("echo_corr")
+        if (
+            echo_corr is not None
+            and echo_corr >= ECHO_CORR_MIN
+            and channel_rms(sys_audio, m["rel_start"], m["rel_end"]) > 0.005
+        ):
+            continue
         m_norm = normalize_words(m["text"])
         m_words = set(w for w in m_norm.split() if len(w) >= 3)
         # Junta falas da call que se sobrepõem à janela de m (pega eco que atravessa 2 segmentos da call!)
@@ -598,6 +643,8 @@ def transcribe_session(
         mic_audio = load_audio_mono_16k(str(mic_path), start_sec, duration_sec)
         sys_audio = load_audio_mono_16k(str(sys_path), start_sec, duration_sec)
         audio_duration = max(len(mic_audio), len(sys_audio)) / 16000.0
+        mic_env = band_envelope(mic_audio)
+        sys_env = band_envelope(sys_audio)
 
         # Auto-detecção e Cancelamento de Eco Acústico (resolve gravação SEM FONE!)
         emit(12, "Verificando eco de alto-falante (modo sem fone)...")
@@ -627,6 +674,8 @@ def transcribe_session(
                 f"Transcrevendo seu microfone ({user_name}) • {int(f * 100)}%...",
             ),
         )
+        for m in mic_segs:
+            m["echo_corr"] = echo_correlation(mic_env, sys_env, m["rel_start"], m["rel_end"])
         # Libera a faixa do microfone imediatamente antes de processar a faixa da call
         del mic_audio
         gc.collect()

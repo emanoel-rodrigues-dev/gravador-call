@@ -281,6 +281,7 @@ function GravadorStudioApp() {
           onUploadScene={handleUploadScene}
           onRefreshSessions={fetchSessions}
           onOpenSession={handleOpenSession}
+          onRefreshContacts={fetchContacts}
         />
       )}
 

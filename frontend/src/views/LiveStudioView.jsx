@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Box, Flex, SimpleGrid, Text, chakra } from '@chakra-ui/react';
 import { PlugAvatar } from '../components/PlugAvatar';
 import { SceneBar } from '../components/SceneBar';
+import { createEchoGuard } from '../echoGuard';
 
 export function LiveStudioView({
   live,
@@ -13,6 +14,7 @@ export function LiveStudioView({
   onUploadScene,
   onRefreshSessions,
   onOpenSession,
+  onRefreshContacts,
 }) {
   const [mode, setMode] = useState(settings?.mode || 'reuniao');
   const [language, setLanguage] = useState(settings?.language || 'pt');
@@ -25,6 +27,13 @@ export function LiveStudioView({
   const [feedback, setFeedback] = useState('');
   const [projects, setProjects] = useState([]);
   const [projeto, setProjeto] = useState('');
+  const [echo, setEcho] = useState({ echo: false, sustained: false });
+  const echoGuardRef = useRef(null);
+  const [newPersonOpen, setNewPersonOpen] = useState(false);
+  const [newPersonName, setNewPersonName] = useState('');
+  const [newPersonBusy, setNewPersonBusy] = useState(false);
+  const [newPersonMsg, setNewPersonMsg] = useState('');
+  const newPersonRef = useRef(null);
 
   useEffect(() => {
     fetch('/api/projects')
@@ -46,6 +55,48 @@ export function LiveStudioView({
 
   const toggleMember = (cid) => {
     setSelectedIds((prev) => (prev.includes(cid) ? prev.filter((x) => x !== cid) : [...prev, cid]));
+  };
+
+  const handleCreatePerson = async (e) => {
+    e.preventDefault();
+    const name = newPersonName.trim();
+    if (!name || newPersonBusy) return;
+    setNewPersonBusy(true);
+    setNewPersonMsg('');
+    try {
+      const palette = ['#38bdf8', '#fb923c', '#c084fc', '#f472b6', '#facc15', '#34d399'];
+      const fd = new FormData();
+      fd.append('name', name);
+      fd.append('role', 'Participante');
+      fd.append('color', palette[participants.length % palette.length]);
+      const res = await fetch('/api/contacts', { method: 'POST', body: fd });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.contact) {
+        setNewPersonMsg('Não consegui cadastrar agora.');
+        return;
+      }
+      if (!live.recording && selectedIds.length > 0) {
+        setSelectedIds((prev) => [...prev, data.contact.id]);
+      }
+      if (onRefreshContacts) await onRefreshContacts();
+      setNewPersonName('');
+      setNewPersonOpen(false);
+      setNewPersonMsg(
+        live.recording
+          ? `${data.contact.name} cadastrado. Depois da call, renomeie "Pessoa N" para esse nome e a voz fica salva.`
+          : `${data.contact.name} cadastrado.`
+      );
+      setTimeout(() => setNewPersonMsg(''), 9000);
+    } catch {
+      setNewPersonMsg('Erro ao conectar com o gravador local.');
+    } finally {
+      setNewPersonBusy(false);
+    }
+  };
+
+  const openNewPerson = () => {
+    setNewPersonOpen(true);
+    setTimeout(() => newPersonRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50);
   };
 
   const handleSelectSingle = (cid) => {
@@ -84,7 +135,18 @@ export function LiveStudioView({
     return () => cancelAnimationFrame(raf);
   }, [simulating, live.recording]);
 
-  const effectiveMic = live.recording ? live.mic : simLevels.mic;
+  useEffect(() => {
+    if (!live.recording) {
+      echoGuardRef.current = null;
+      setEcho((prev) => (prev.echo || prev.sustained ? { echo: false, sustained: false } : prev));
+      return;
+    }
+    if (!echoGuardRef.current) echoGuardRef.current = createEchoGuard();
+    const next = echoGuardRef.current(live.mic, live.sys);
+    setEcho((prev) => (prev.echo === next.echo && prev.sustained === next.sustained ? prev : next));
+  }, [live]);
+
+  const effectiveMic = live.recording ? (echo.echo ? 0 : live.mic) : simLevels.mic;
   const effectiveSys = live.recording ? live.sys : simLevels.sys;
 
   const selectedGroupContacts = selectedIds.length > 0
@@ -420,7 +482,77 @@ export function LiveStudioView({
                     </chakra.button>
                   );
                 })}
+                <chakra.button
+                  type="button"
+                  onClick={openNewPerson}
+                  px="3"
+                  py="1.5"
+                  borderRadius="999px"
+                  fontSize="12px"
+                  fontWeight="600"
+                  cursor="pointer"
+                  bg="#101a22"
+                  color="#a5ff5b"
+                  border="1px dashed"
+                  borderColor="#3f6b2b"
+                >
+                  + Nova pessoa
+                </chakra.button>
               </Flex>
+              <Box ref={newPersonRef}>
+                {newPersonOpen && (
+                  <Flex as="form" onSubmit={handleCreatePerson} gap="2" mt="3" align="center" flexWrap="wrap">
+                    <chakra.input
+                      autoFocus
+                      value={newPersonName}
+                      onChange={(e) => setNewPersonName(e.target.value)}
+                      placeholder="Nome da pessoa (ex: Amanda)"
+                      px="3"
+                      py="1.5"
+                      borderRadius="10px"
+                      fontSize="12px"
+                      bg="#0b141b"
+                      color="#e6f1ea"
+                      border="1px solid #2a3f50"
+                      minW="220px"
+                    />
+                    <chakra.button
+                      type="submit"
+                      disabled={!newPersonName.trim() || newPersonBusy}
+                      px="3"
+                      py="1.5"
+                      borderRadius="10px"
+                      fontSize="12px"
+                      fontWeight="700"
+                      cursor="pointer"
+                      bg="#a5ff5b"
+                      color="#0a140c"
+                      opacity={!newPersonName.trim() || newPersonBusy ? 0.5 : 1}
+                    >
+                      {newPersonBusy ? 'Cadastrando...' : 'Cadastrar'}
+                    </chakra.button>
+                    <chakra.button
+                      type="button"
+                      onClick={() => {
+                        setNewPersonOpen(false);
+                        setNewPersonName('');
+                      }}
+                      fontSize="12px"
+                      color="#9ab1c7"
+                      bg="transparent"
+                      border="none"
+                      cursor="pointer"
+                    >
+                      Cancelar
+                    </chakra.button>
+                  </Flex>
+                )}
+                {newPersonMsg && (
+                  <Text mt="2" fontSize="11.5px" color="#a5ff5b">
+                    {newPersonMsg}
+                  </Text>
+                )}
+              </Box>
             </>
           ) : (
             <Box>
@@ -557,8 +689,13 @@ export function LiveStudioView({
                 {selfContact.name} (Você)
               </Text>
               <Text fontSize="11px" color="#9ab8a4" fontFamily="ui-monospace, monospace">
-                {effectiveMic > 0.08 ? '● MICROFONE ATIVO' : '○ MICROFONE EM ESPERA'}
+                {effectiveMic > 0.08 ? '● MICROFONE ATIVO' : echo.echo ? '◐ ECO DA CALL' : '○ MICROFONE EM ESPERA'}
               </Text>
+              {live.recording && echo.sustained && (
+                <Text mt="1" fontSize="10.5px" color="#facc15" maxW="230px">
+                  O microfone está captando o som da call. Use fone para o app não confundir.
+                </Text>
+              )}
             </Box>
           </Flex>
 
@@ -610,6 +747,10 @@ export function LiveStudioView({
                     {selectedIds.length === 0 && (
                       <Flex direction="column" align="center" gap="1">
                         <Flex
+                          as="button"
+                          type="button"
+                          onClick={openNewPerson}
+                          title="Cadastrar uma pessoa que não está na lista"
                           w="78px"
                           h="78px"
                           borderRadius="18px"
@@ -619,6 +760,8 @@ export function LiveStudioView({
                           justify="center"
                           fontSize="18px"
                           color="#7da388"
+                          cursor="pointer"
+                          _hover={{ borderColor: '#a5ff5b', color: '#a5ff5b' }}
                         >
                           +?
                         </Flex>
