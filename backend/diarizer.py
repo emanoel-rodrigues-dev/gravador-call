@@ -34,6 +34,13 @@ _EXTRACTOR = None
 
 AUTO_CLUSTER_CUT = 0.45
 AUTO_MIN_GROUP_SEC = 8.0
+AUTO_SHORT_MIN_SEC = 1.8
+AUTO_SHORT_SAME_SIM = 0.40
+AUTO_SHORT_MIN_WORDS = 2
+AUTO_SAME_VOICE_SIM = 0.65
+TURN_MIN_RMS = 0.004
+TURN_PAUSE_SEC = 0.35
+TURN_MAX_SEC = 8.0
 AUTO_NAME_MIN_SIM = 0.65
 AUTO_NAME_MARGIN = 0.08
 AUTO_MERGE_SIM = 0.60
@@ -427,6 +434,58 @@ def _label_by_word(
     return assign_speakers_by_word(sys_segments, centers, sims, adapted)
 
 
+def _merge_same_voice(groups: list[dict]) -> list[dict]:
+    groups = list(groups)
+    while len(groups) > 1:
+        sim, i, j = max(
+            (cosine_sim(a["cent"], b["cent"]), i, j)
+            for i, a in enumerate(groups)
+            for j, b in enumerate(groups)
+            if i < j
+        )
+        if sim < AUTO_SAME_VOICE_SIM:
+            break
+        a, b = groups[i], groups.pop(j)
+        cent = a["cent"] * a["dur"] + b["cent"] * b["dur"]
+        cent /= max(1e-8, float(np.linalg.norm(cent)))
+        groups[i] = {"dur": a["dur"] + b["dur"], "cent": cent, "words": a["words"] + b["words"], "voice": None}
+    return groups
+
+
+def speech_turns(audio: np.ndarray, sr: int = 16000) -> list[tuple[float, float]]:
+    """Trechos de fala separados por pausa; fala longa sem pausa é fatiada."""
+    hop = int(sr * 0.05)
+    n = len(audio) // hop
+    if n == 0:
+        return []
+    rms = np.sqrt(np.mean(audio[: n * hop].reshape(n, hop) ** 2, axis=1))
+    active = rms >= max(TURN_MIN_RMS, float(np.percentile(rms, 95)) * 0.06)
+    turns: list[list[float]] = []
+    for i in np.flatnonzero(active):
+        t0, t1 = i * hop / sr, (i + 1) * hop / sr
+        if turns and t0 - turns[-1][1] <= TURN_PAUSE_SEC:
+            turns[-1][1] = t1
+        else:
+            turns.append([t0, t1])
+    out: list[tuple[float, float]] = []
+    for t0, t1 in turns:
+        parts = max(1, int(np.ceil((t1 - t0) / TURN_MAX_SEC)))
+        step = (t1 - t0) / parts
+        out += [(t0 + p * step, t0 + (p + 1) * step) for p in range(parts)]
+    return out
+
+
+def _words_between(sys_segments: list[dict], t0: float, t1: float) -> int:
+    total = 0.0
+    for seg in sys_segments:
+        s0 = float(seg.get("rel_start", seg["start"]))
+        s1 = float(seg.get("rel_end", seg["end"]))
+        overlap = min(s1, t1) - max(s0, t0)
+        if overlap > 0:
+            total += len(str(seg.get("text", "")).split()) * overlap / max(0.1, s1 - s0)
+    return int(round(total))
+
+
 def diarize_system_segments(
     sys_audio: np.ndarray,
     sys_segments: list[dict],
@@ -434,13 +493,14 @@ def diarize_system_segments(
     contacts: list[dict],
     selected_ids: Optional[list[str]] = None,
     sr: int = 16000,
-    max_unknown_speakers: int = 4,
+    max_unknown_speakers: int = 8,
 ) -> list[dict]:
     """
     Diarização Híbrida em 2 Estágios + Viterbi Temporal:
     - Roster fechado (`selected_ids` informado): trava nos participantes selecionados com adaptação de sessão + Viterbi.
-    - Auto-detectar (`selected_ids` vazio): agrupa as falas >= 2.0s por voz, dá nome de `vozes/` só ao grupo
-      (>= 8s) que bate forte e sem empate com uma voz cadastrada; os outros grupos viram `Pessoa N`.
+    - Auto-detectar (`selected_ids` vazio): agrupa as falas >= 2.0s por voz e junta os grupos da mesma voz.
+      Vira pessoa quem soma >= 8s, ou quem fala pouco mas não se parece com ninguém. Cada pessoa ganha nome
+      de `vozes/` só se bater forte e sem empate; senão vira `Pessoa N`.
     """
     if not sys_segments or get_extractor() is None:
         return sys_segments
@@ -520,10 +580,24 @@ def diarize_system_segments(
         members = [cluster_idx[j] for j in range(len(cluster_idx)) if lbls[j] == k]
         cent = np.mean([seg_embs[m] for m in members], axis=0)
         cent /= max(1e-8, float(np.linalg.norm(cent)))
-        groups.append({"dur": sum(_dur(m) for m in members), "cent": cent, "voice": None})
+        words = sum(len(str(sys_segments[m].get("text", "")).split()) for m in members)
+        groups.append({"dur": sum(_dur(m) for m in members), "cent": cent, "words": words, "voice": None})
+    # A mesma voz costuma sair partida em vários grupos numa call longa: junta os que se parecem demais
+    groups = _merge_same_voice(groups)
     groups.sort(key=lambda g: g["dur"], reverse=True)
 
     big = [g for g in groups if g["dur"] >= AUTO_MIN_GROUP_SEC] or groups[:1]
+    for g in groups[len(big):]:
+        if g["dur"] >= AUTO_SHORT_MIN_SEC and g["words"] >= AUTO_SHORT_MIN_WORDS and all(cosine_sim(g["cent"], o["cent"]) < AUTO_SHORT_SAME_SIM for o in big):
+            big.append(g)
+    # Os trechos do Whisper cortam falas curtas ao meio e juntam duas pessoas no mesmo trecho; as pausas do
+    # áudio não. Quem só apareceu numa fala curta entra por aqui, se não se parecer com nenhuma voz já criada.
+    for t0, t1 in sorted(speech_turns(sys_audio, sr), key=lambda t: t[0] - t[1]):
+        if t1 - t0 < AUTO_SHORT_MIN_SEC or _words_between(sys_segments, t0, t1) < AUTO_SHORT_MIN_WORDS:
+            continue
+        emb = extract_embedding(sys_audio[int(t0 * sr):int(t1 * sr)], sr=sr)
+        if emb is not None and all(cosine_sim(emb, o["cent"]) < AUTO_SHORT_SAME_SIM for o in big):
+            big.append({"dur": t1 - t0, "cent": emb, "words": 0, "voice": None})
     for g in big:
         scores = sorted((cosine_sim(g["cent"], v["emb"]) for v in voicebank), reverse=True)
         if not scores:
