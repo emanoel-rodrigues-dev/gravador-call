@@ -47,8 +47,8 @@ def _rotular_pela_voz_mais_parecida(sys_audio, sys_segments, seg_embs, prototype
     return sys_segments
 
 
-def _rodar(vozes_da_call, banco):
-    audio, segs, extrair = _call(vozes_da_call)
+def _rodar(vozes_da_call, banco, falas_por_voz: int = 6):
+    audio, segs, extrair = _call(vozes_da_call, falas_por_voz)
     with mock.patch.object(diarizer, "get_extractor", return_value=object()), \
             mock.patch.object(diarizer, "extract_embedding", side_effect=extrair), \
             mock.patch.object(diarizer, "load_voicebank", return_value=banco), \
@@ -80,6 +80,15 @@ class AutoDetectarTest(unittest.TestCase):
         nomes = _rodar([_eixo(0), _eixo(1), _eixo(2)], [carlos])
         self.assertNotIn("Carlos", nomes)
         self.assertEqual(len(set(nomes)), 3)
+
+    def test_quem_fala_pouco_nao_e_engolido_por_quem_domina_a_call(self):
+        nomes = _rodar([_eixo(0)] * 4 + [_eixo(1)], [], falas_por_voz=3)
+        self.assertEqual(nomes[:12], ["Pessoa 1"] * 12)
+        self.assertEqual(nomes[12:], ["Pessoa 2"] * 3)
+
+    def test_voz_com_menos_de_8s_somados_nao_vira_pessoa(self):
+        nomes = _rodar([_eixo(0)] * 6 + [_eixo(1)], [], falas_por_voz=2)
+        self.assertEqual(set(nomes), {"Pessoa 1"})
 
 
 if __name__ == "__main__":

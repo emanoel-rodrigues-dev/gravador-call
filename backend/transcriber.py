@@ -94,7 +94,7 @@ def channel_rms(audio: np.ndarray, start_s: float, end_s: float, sr: int = 16000
     return float(np.sqrt(np.mean(seg * seg)))
 
 
-ECHO_CORR_MIN = 0.7
+ECHO_CORR_MIN = 0.6
 ENV_FPS = 50
 
 

@@ -33,7 +33,7 @@ MODEL_PATH = BACKEND_DIR / "models" / "3dspeaker_speech_campplus_sv_zh_en_16k-co
 _EXTRACTOR = None
 
 AUTO_CLUSTER_CUT = 0.45
-AUTO_MIN_GROUP_SEC = 15.0
+AUTO_MIN_GROUP_SEC = 8.0
 AUTO_NAME_MIN_SIM = 0.65
 AUTO_NAME_MARGIN = 0.08
 AUTO_MERGE_SIM = 0.60
@@ -440,7 +440,7 @@ def diarize_system_segments(
     Diarização Híbrida em 2 Estágios + Viterbi Temporal:
     - Roster fechado (`selected_ids` informado): trava nos participantes selecionados com adaptação de sessão + Viterbi.
     - Auto-detectar (`selected_ids` vazio): agrupa as falas >= 2.0s por voz, dá nome de `vozes/` só ao grupo
-      (>= 15s) que bate forte e sem empate com uma voz cadastrada; os outros grupos viram `Pessoa N`.
+      (>= 8s) que bate forte e sem empate com uma voz cadastrada; os outros grupos viram `Pessoa N`.
     """
     if not sys_segments or get_extractor() is None:
         return sys_segments

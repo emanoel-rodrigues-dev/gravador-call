@@ -131,7 +131,7 @@ O palco ao vivo funciona **100% de graça sem nenhuma chave** (com iniciais reat
 
 ## 🎨 Fundos do palco
 
-O palco ao vivo vem com 12 fundos originais (desenhados em SVG), agrupados em abas: **Básicos**, **Natureza** e **Ambientes** (mar, praia, floresta, jardim japonês, biblioteca, escritório, cidade cyberpunk, espaço, restaurante e mais).
+O palco ao vivo vem com 13 fundos originais, agrupados em abas: **Básicos**, **Natureza** e **Ambientes** (mar, praia, floresta, jardim japonês, biblioteca, escritório, cidade cyberpunk, espaço, restaurante e mais).
 
 Para usar imagens suas, crie pastas dentro de `vozes/backgrounds/`: **cada pasta vira uma aba** com o nome dela, e cada imagem (`.jpg`, `.png` ou `.webp`) vira um botão. O botão **Subir Fundo** também aceita uma imagem direto pela tela e a guarda na aba "Meus fundos". Imagens de 2400 px de largura ou mais ficam mais nítidas em telas Retina.
 
