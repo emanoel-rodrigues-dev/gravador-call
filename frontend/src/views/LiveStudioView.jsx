@@ -29,6 +29,7 @@ export function LiveStudioView({
   const [projeto, setProjeto] = useState('');
   const [echo, setEcho] = useState({ echo: false, sustained: false });
   const echoGuardRef = useRef(null);
+  const [mics, setMics] = useState(null);
   const [newPersonOpen, setNewPersonOpen] = useState(false);
   const [newPersonName, setNewPersonName] = useState('');
   const [newPersonBusy, setNewPersonBusy] = useState(false);
@@ -41,6 +42,21 @@ export function LiveStudioView({
       .then((d) => setProjects(d.projects || []))
       .catch(() => setProjects([]));
   }, []);
+
+  useEffect(() => {
+    let ativo = true;
+    const ler = () =>
+      fetch('/api/mic')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => ativo && setMics(d))
+        .catch(() => ativo && setMics(null));
+    ler();
+    const id = setInterval(ler, 3000);
+    return () => {
+      ativo = false;
+      clearInterval(id);
+    };
+  }, [live.recording]);
 
   const selfContact = contacts.find((c) => c.is_self) || { id: 'me', name: 'Você', initials: 'VC', color: '#a5ff5b', avatar: {} };
   const participants = contacts.filter((c) => !c.is_self && c.id !== 'equipe');
@@ -691,6 +707,16 @@ export function LiveStudioView({
               <Text fontSize="11px" color="#9ab8a4" fontFamily="ui-monospace, monospace">
                 {effectiveMic > 0.08 ? '● MICROFONE ATIVO' : echo.echo ? '◐ ECO DA CALL' : '○ MICROFONE EM ESPERA'}
               </Text>
+              {mics?.mic && (
+                <Text mt="1" fontSize="11px" fontWeight="700" color="#e3f1e8" maxW="230px">
+                  {live.recording ? 'Gravando do' : 'Vai gravar do'}: {mics.mic}
+                </Text>
+              )}
+              {mics?.teams_outro_mic && (
+                <Text mt="1.5" fontSize="11px" color="#facc15" maxW="240px" bg="rgba(8, 14, 18, 0.85)" px="2.5" py="1.5" borderRadius="8px">
+                  O Teams está usando outro microfone ({mics.teams_outro_mic}). Escolha o mesmo nos dois, senão sua voz pode não sair.
+                </Text>
+              )}
               {live.recording && echo.sustained && (
                 <Text mt="1" fontSize="10.5px" color="#facc15" maxW="230px">
                   O microfone está captando o som da call. Use fone para o app não confundir.

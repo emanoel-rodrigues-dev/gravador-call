@@ -29,6 +29,7 @@ os.environ["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + os.environ.get("PATH"
 
 from transcriber import DEFAULT_MODEL, compute_speaker_stats, fmt_time, transcribe_session, write_session_exports
 from diarizer import clear_voicebank_cache, export_voice_sample_from_session
+from mics import microfones_em_uso
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 GRAVACOES_DIR = ROOT_DIR / "gravacoes"
@@ -433,6 +434,12 @@ class SettingsUpdateReq(BaseModel):
 @app.get("/api/status")
 def api_status():
     return get_recording_status()
+
+
+@app.get("/api/mic")
+def api_mic():
+    st = get_recording_status()
+    return microfones_em_uso(st["pid"] if st["recording"] else None)
 
 
 @app.post("/api/record/start")

@@ -127,6 +127,7 @@ export function HistoryView({
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
   const [search, setSearch] = useState('');
+  const [speakerFilter, setSpeakerFilter] = useState(null);
   const [copied, setCopied] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [isAudioPlaying, setIsAudioPlaying] = useState(false);
@@ -191,6 +192,7 @@ export function HistoryView({
   };
 
   useEffect(() => {
+    setSpeakerFilter(null);
     if (selectedId) loadDetail(selectedId);
   }, [selectedId]);
 
@@ -400,13 +402,21 @@ export function HistoryView({
   const speakersSummary = detail?.transcript?.stats?.speakers || [];
   const activeSegment = segments.find((s) => currentTime >= s.start && currentTime <= s.end + 0.35) || null;
   const externalSpeakers = speakersSummary.filter((s) => !isSelfSpeaker(s.speaker_id));
+  const filteredSpeaker = speakersSummary.find((sp) => sp.speaker_id === speakerFilter) || null;
+  const speakerSegments = filteredSpeaker
+    ? indexedSegments.filter((s) => s.speaker_id === filteredSpeaker.speaker_id)
+    : indexedSegments;
   const filteredSegments = search.trim()
-    ? indexedSegments.filter(
+    ? speakerSegments.filter(
         (s) =>
           s.text.toLowerCase().includes(search.toLowerCase()) ||
           s.speaker.toLowerCase().includes(search.toLowerCase())
       )
-    : indexedSegments;
+    : speakerSegments;
+  const toggleSpeakerFilter = (speakerId) => {
+    setSpeakerFilter((prev) => (prev === speakerId ? null : speakerId));
+    setVisibleCount(80);
+  };
 
   const displayedSegments = search.trim() ? filteredSegments : filteredSegments.slice(0, visibleCount);
   const hasMoreSegments = !search.trim() && filteredSegments.length > visibleCount;
@@ -903,6 +913,12 @@ export function HistoryView({
                     return (
                       <Flex
                         key={sp.speaker_id}
+                        as="button"
+                        type="button"
+                        title={`Mostrar só as falas de ${sp.speaker}`}
+                        aria-pressed={speakerFilter === sp.speaker_id}
+                        onClick={() => toggleSpeakerFilter(sp.speaker_id)}
+                        cursor="pointer"
                         direction="column"
                         align="center"
                         gap="1.5"
@@ -1070,14 +1086,27 @@ export function HistoryView({
                             px="2.5"
                             py="1.5"
                             borderRadius="999px"
-                            bg="#0f1820"
+                            bg={speakerFilter === sp.speaker_id ? `${c.color}2e` : '#0f1820'}
                             border="1px solid"
-                            borderColor={`${c.color}55`}
+                            borderColor={speakerFilter === sp.speaker_id ? c.color : `${c.color}55`}
                             fontSize="11.5px"
                           >
-                            <PlugAvatar contact={c} level={0} size={22} rounded="50%" />
-                            <Text fontWeight="700" color={c.color}>{sp.speaker}</Text>
-                            <Text fontSize="10.5px" color="#7f96ab" fontFamily="ui-monospace, monospace">{sp.pct}%</Text>
+                            <chakra.button
+                              type="button"
+                              title={`Mostrar só as falas de ${sp.speaker}`}
+                              aria-pressed={speakerFilter === sp.speaker_id}
+                              onClick={() => toggleSpeakerFilter(sp.speaker_id)}
+                              display="flex"
+                              alignItems="center"
+                              gap="2"
+                              bg="transparent"
+                              border="none"
+                              cursor="pointer"
+                            >
+                              <PlugAvatar contact={c} level={0} size={22} rounded="50%" />
+                              <Text fontWeight="700" color={c.color}>{sp.speaker}</Text>
+                              <Text fontSize="10.5px" color="#7f96ab" fontFamily="ui-monospace, monospace">{sp.pct}%</Text>
+                            </chakra.button>
                             {!isSelfSpeaker(sp.speaker_id) && (
                               <chakra.button
                                 type="button"
@@ -1251,7 +1280,31 @@ export function HistoryView({
                 )}
 
                 {/* Search Input */}
-                <Flex justify="flex-end">
+                <Flex justify="space-between" align="center" flexWrap="wrap" gap="2">
+                  {filteredSpeaker ? (
+                    <Flex align="center" gap="2.5">
+                      <Text fontSize="12px" color="#cfe3d6">
+                        Só as falas de <b>{filteredSpeaker.speaker}</b> ({speakerSegments.length})
+                      </Text>
+                      <chakra.button
+                        type="button"
+                        onClick={() => toggleSpeakerFilter(filteredSpeaker.speaker_id)}
+                        px="2.5"
+                        py="1"
+                        borderRadius="7px"
+                        fontSize="11px"
+                        fontWeight="700"
+                        bg="#12202b"
+                        color="phosphor"
+                        border="1px solid rgba(165, 255, 91, 0.35)"
+                        cursor="pointer"
+                      >
+                        Ver todas
+                      </chakra.button>
+                    </Flex>
+                  ) : (
+                    <Text fontSize="11px" color="#688096">Clique numa pessoa para ver só as falas dela.</Text>
+                  )}
                   <chakra.input
                     type="text"
                     value={search}
@@ -1269,7 +1322,7 @@ export function HistoryView({
                 </Flex>
 
                 {/* Chat Transcript Feed (Memoized + Batched for 60fps on multi-hour calls!) */}
-                <Flex direction="column" gap="2.5" maxH="480px" overflowY="auto" pr="1">
+                <Flex key={filteredSpeaker?.speaker_id || 'todas'} direction="column" gap="2.5" maxH="480px" overflowY="auto" pr="1">
                   {displayedSegments.map((seg) => {
                     const isPlayingHere = currentTime >= seg.start && currentTime <= seg.end + 0.4;
                     const contact = contactLookup[`${seg.speaker_id}|${seg.speaker}`] || findContactForSpeaker(seg.speaker, seg.speaker_id);
